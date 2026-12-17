@@ -41,6 +41,12 @@ def _register_bilingual_fonts() -> tuple[str, str]:
             0,
         ),
         (
+            r"C:\Windows\Fonts\Nirmala.ttc",
+            r"C:\Windows\Fonts\Nirmala.ttc",
+            0,
+            1,
+        ),
+        (
             "/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc",
             "/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc",
             0,

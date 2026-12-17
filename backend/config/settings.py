@@ -5,8 +5,18 @@ from pathlib import Path
 from celery.schedules import crontab
 from dotenv import load_dotenv
 
+from .runtime_paths import get_data_dir
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR.parent / ".env")
+DATA_DIR = get_data_dir()
+
+_env_file = os.environ.get("EKNATH_ENV_FILE", "").strip()
+if _env_file and Path(_env_file).exists():
+    load_dotenv(_env_file)
+elif DATA_DIR and (DATA_DIR / "config" / ".env").exists():
+    load_dotenv(DATA_DIR / "config" / ".env")
+else:
+    load_dotenv(BASE_DIR.parent / ".env")
 
 SECRET_KEY = os.environ.get(
     "DJANGO_SECRET_KEY",
@@ -97,13 +107,17 @@ else:
             "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "eknath_dev_password"),
             "HOST": os.environ.get("POSTGRES_HOST", "localhost"),
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
-            "CONN_MAX_AGE": 60,
-        }
+        "OPTIONS": {
+            "connect_timeout": 5,
+        },
+        "CONN_MAX_AGE": 60,
     }
+}
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+REDIS_ENABLED = os.environ.get("REDIS_ENABLED", "true").lower() in ("true", "1", "yes")
 
-if os.environ.get("USE_SQLITE", "False").lower() in ("true", "1", "yes"):
+if os.environ.get("USE_SQLITE", "False").lower() in ("true", "1", "yes") or not REDIS_ENABLED:
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
@@ -134,7 +148,7 @@ USE_TZ = True
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = (DATA_DIR / "media") if DATA_DIR else (BASE_DIR / "media")
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -147,6 +161,15 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "DJANGO_CSRF_TRUSTED_ORIGINS",
+        "http://127.0.0.1:8765,http://localhost:8765,http://127.0.0.1:5173,http://localhost:5173",
+    ).split(",")
+    if origin.strip()
+]
 
 # DRF & JWT
 REST_FRAMEWORK = {
@@ -189,11 +212,41 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
 }
 
-if not DEBUG:
+USE_HTTPS = os.environ.get("DJANGO_USE_HTTPS", "false").lower() in ("true", "1", "yes")
+if not DEBUG and USE_HTTPS:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
+elif not DEBUG:
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+
+if DATA_DIR:
+    _log_dir = DATA_DIR / "logs"
+    _log_dir.mkdir(parents=True, exist_ok=True)
+    LOGGING = {
+        "version": 1,
+        "disable_existing_loggers": False,
+        "formatters": {
+            "standard": {
+                "format": "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+            },
+        },
+        "handlers": {
+            "file": {
+                "class": "logging.handlers.RotatingFileHandler",
+                "filename": str(_log_dir / "backend.log"),
+                "maxBytes": 5 * 1024 * 1024,
+                "backupCount": 5,
+                "formatter": "standard",
+                "encoding": "utf-8",
+            },
+        },
+        "root": {
+            "handlers": ["file"],
+            "level": "INFO",
+        },
+    }
 
 # Celery
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)

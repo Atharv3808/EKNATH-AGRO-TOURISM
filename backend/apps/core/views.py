@@ -48,12 +48,15 @@ class HealthCheckView(APIView):
             overall_healthy = False
             checks["database"] = {"status": "error", "detail": str(exc)}
 
-        try:
-            client = redis.from_url(settings.REDIS_URL, socket_connect_timeout=2)
-            client.ping()
-        except Exception as exc:
-            overall_healthy = False
-            checks["redis"] = {"status": "error", "detail": str(exc)}
+        if getattr(settings, "REDIS_ENABLED", True):
+            try:
+                client = redis.from_url(settings.REDIS_URL, socket_connect_timeout=2)
+                client.ping()
+            except Exception as exc:
+                overall_healthy = False
+                checks["redis"] = {"status": "error", "detail": str(exc)}
+        else:
+            checks["redis"] = {"status": "skipped", "detail": "Local cache mode"}
 
         payload = {
             "status": "healthy" if overall_healthy else "degraded",
