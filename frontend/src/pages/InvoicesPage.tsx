@@ -3,8 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, FileDown, FilePlus2, Plus, Search } from "lucide-react";
 import {
-  API_BASE_URL,
   apiFetch,
+  downloadAuthenticatedFile,
   type Booking,
   type Invoice,
   type PaginatedResponse,
@@ -324,14 +324,18 @@ export function InvoicesPage() {
           >
             <Copy className="h-3.5 w-3.5" /> Duplicate
           </button>
-          <a
-            href={`${API_BASE_URL}/invoices/${inv.id}/pdf/`}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={() =>
+              downloadAuthenticatedFile(
+                `/invoices/${inv.id}/pdf/`,
+                `${(inv.invoice_number || inv.draft_reference).replace(/\//g, "_")}.pdf`
+              )
+            }
             className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] hover:underline"
           >
             <FileDown className="h-3.5 w-3.5" /> PDF
-          </a>
+          </button>
         </div>
       ),
     },

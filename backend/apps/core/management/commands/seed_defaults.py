@@ -2,7 +2,9 @@ from datetime import date
 from django.core.management.base import BaseCommand
 from django.db import transaction
 
+# pyrefly: ignore[missing-import]
 from apps.accounts.models import Role, RoleCode
+# pyrefly: ignore[missing-import]
 from apps.core.models import BusinessProfile, BusinessSettings, FinancialYear
 
 

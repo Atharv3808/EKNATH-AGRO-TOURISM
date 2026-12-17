@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CreditCard, FileDown, FilePlus2, FileText } from "lucide-react";
-import { API_BASE_URL, apiFetch, type Booking, type BookingLedgerResponse } from "../lib/api";
+import { apiFetch, downloadAuthenticatedFile, type Booking, type BookingLedgerResponse } from "../lib/api";
 import { StatusBadge } from "../components/StatusBadge";
 import { Modal, PrimaryButton, SecondaryButton } from "../components/ui";
 
@@ -264,15 +264,17 @@ export function BookingDetailPage() {
                           <FileText className="h-3.5 w-3.5" /> View Invoice
                         </SecondaryButton>
                       </Link>
-                      <a
-                        href={`${API_BASE_URL}/invoices/${inv.id}/pdf/`}
-                        target="_blank"
-                        rel="noreferrer"
+                      <SecondaryButton
+                        size="sm"
+                        onClick={() =>
+                          downloadAuthenticatedFile(
+                            `/invoices/${inv.id}/pdf/`,
+                            `${(inv.invoice_number || inv.draft_reference).replace(/\//g, "_")}.pdf`
+                          )
+                        }
                       >
-                        <SecondaryButton size="sm">
-                          <FileDown className="h-3.5 w-3.5" /> PDF
-                        </SecondaryButton>
-                      </a>
+                        <FileDown className="h-3.5 w-3.5" /> PDF
+                      </SecondaryButton>
                       {["ISSUED", "PARTIALLY_PAID"].includes(inv.status) &&
                         Number(inv.balance_due) > 0 && (
                           <PrimaryButton
@@ -309,14 +311,18 @@ export function BookingDetailPage() {
                           ₹{p.amount}
                         </span>
                       </span>
-                      <a
-                        href={`${API_BASE_URL}/payments/${p.id}/receipt-pdf/`}
-                        target="_blank"
-                        rel="noreferrer"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAuthenticatedFile(
+                            `/payments/${p.id}/receipt-pdf/`,
+                            `${p.payment_reference}.pdf`
+                          )
+                        }
                         className="inline-flex items-center gap-1 font-semibold text-[var(--accent-primary)] hover:underline"
                       >
                         <FileDown className="h-3.5 w-3.5" /> Receipt
-                      </a>
+                      </button>
                     </div>
                   ))}
                 </div>

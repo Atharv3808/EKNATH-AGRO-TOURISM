@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
 import { Link } from "react-router-dom";
-import { API_BASE_URL, apiFetch, type PaginatedResponse } from "../lib/api";
+import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse } from "../lib/api";
 import { HealthPage } from "./HealthPage";
 import { InvoiceCustomizationPanel } from "../components/InvoiceCustomizationPanel";
 import { PageHeader, PrimaryButton, SecondaryButton } from "../components/ui";
@@ -105,8 +105,8 @@ export function ReportsPage() {
     enabled: tab === "operational",
   });
 
-  const exportUrl = (fmt: string) =>
-    `${API_BASE_URL}/reports/export/?type=${tab}&export_format=${fmt}&range=${range}`;
+  const exportPath = (fmt: string) =>
+    `/reports/export/?type=${tab}&export_format=${fmt}&range=${range}`;
 
   return (
     <div className="space-y-6">
@@ -126,21 +126,30 @@ export function ReportsPage() {
                 <option value="month">This Month</option>
                 <option value="fy">This Financial Year</option>
               </select>
-              <a href={exportUrl("csv")}>
-                <SecondaryButton size="sm">
-                  <FileDown className="h-3.5 w-3.5" /> CSV
-                </SecondaryButton>
-              </a>
-              <a href={exportUrl("xlsx")}>
-                <SecondaryButton size="sm">
-                  <FileDown className="h-3.5 w-3.5" /> Excel
-                </SecondaryButton>
-              </a>
-              <a href={exportUrl("pdf")} target="_blank" rel="noreferrer">
-                <SecondaryButton size="sm">
-                  <FileDown className="h-3.5 w-3.5" /> PDF
-                </SecondaryButton>
-              </a>
+              <SecondaryButton
+                size="sm"
+                onClick={() =>
+                  downloadAuthenticatedFile(exportPath("csv"), `${tab}_report_${range}.csv`)
+                }
+              >
+                <FileDown className="h-3.5 w-3.5" /> CSV
+              </SecondaryButton>
+              <SecondaryButton
+                size="sm"
+                onClick={() =>
+                  downloadAuthenticatedFile(exportPath("xlsx"), `${tab}_report_${range}.xlsx`)
+                }
+              >
+                <FileDown className="h-3.5 w-3.5" /> Excel
+              </SecondaryButton>
+              <SecondaryButton
+                size="sm"
+                onClick={() =>
+                  downloadAuthenticatedFile(exportPath("pdf"), `${tab}_report_${range}.pdf`)
+                }
+              >
+                <FileDown className="h-3.5 w-3.5" /> PDF
+              </SecondaryButton>
               <PrimaryButton size="sm" onClick={() => window.print()}>
                 <Printer className="h-3.5 w-3.5" /> Print
               </PrimaryButton>

@@ -269,6 +269,43 @@ export async function apiFetch<T>(
   return data as T;
 }
 
+export async function downloadAuthenticatedFile(
+  path: string,
+  fallbackFilename: string
+): Promise<void> {
+  const doFetch = (token: string | null) =>
+    fetch(`${API_BASE_URL}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+
+  let response = await doFetch(localStorage.getItem("access_token"));
+  if (response.status === 401) {
+    const newToken = await tryRefreshAccessToken();
+    if (newToken) {
+      response = await doFetch(newToken);
+    }
+  }
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData?.detail || `Download failed (HTTP ${response.status})`);
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || fallbackFilename;
+
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
 export async function fetchHealthStatus(): Promise<HealthCheckResponse> {
   const response = await fetch(`${API_BASE_URL}/health/`, {
     headers: { Accept: "application/json" },

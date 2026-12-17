@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { FileDown } from "lucide-react";
-import { API_BASE_URL, apiFetch, type PaginatedResponse, type PaymentRecord } from "../lib/api";
+import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse, type PaymentRecord } from "../lib/api";
 import { DataTable, EmptyState, LoadingSkeleton, PageHeader, type DataTableColumn } from "../components/ui";
 import { StatusBadge } from "../components/StatusBadge";
 
@@ -52,14 +52,18 @@ export function PaymentsPage() {
       header: "Receipt",
       align: "right",
       render: (p) => (
-        <a
-          href={`${API_BASE_URL}/payments/${p.id}/receipt-pdf/`}
-          target="_blank"
-          rel="noreferrer"
+        <button
+          type="button"
+          onClick={() =>
+            downloadAuthenticatedFile(
+              `/payments/${p.id}/receipt-pdf/`,
+              `${p.payment_reference}.pdf`
+            )
+          }
           className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] hover:underline"
         >
           <FileDown className="h-3.5 w-3.5" /> Receipt
-        </a>
+        </button>
       ),
     },
   ];

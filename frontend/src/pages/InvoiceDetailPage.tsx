@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, FileDown, Printer } from "lucide-react";
-import { API_BASE_URL, apiFetch, type Invoice } from "../lib/api";
+import { apiFetch, downloadAuthenticatedFile, type Invoice } from "../lib/api";
 import { LoadingSkeleton, PageHeader, PrimaryButton, SecondaryButton } from "../components/ui";
 import { StatusBadge } from "../components/StatusBadge";
 import { InvoiceTemplate } from "../components/InvoiceTemplate";
@@ -62,15 +62,22 @@ export function InvoiceDetailPage() {
               {invoice.status === "DRAFT" && (
                 <PrimaryButton onClick={handleIssue}>Issue Invoice</PrimaryButton>
               )}
-              <a
-                href={`${API_BASE_URL}/invoices/${invoice.id}/pdf/`}
-                target="_blank"
-                rel="noreferrer"
+              <SecondaryButton
+                onClick={async () => {
+                  setError("");
+                  try {
+                    const name = (invoice.invoice_number || invoice.draft_reference).replace(
+                      /\//g,
+                      "_"
+                    );
+                    await downloadAuthenticatedFile(`/invoices/${invoice.id}/pdf/`, `${name}.pdf`);
+                  } catch (err) {
+                    setError((err as Error).message);
+                  }
+                }}
               >
-                <SecondaryButton>
-                  <FileDown className="h-4 w-4" /> Download PDF
-                </SecondaryButton>
-              </a>
+                <FileDown className="h-4 w-4" /> Download PDF
+              </SecondaryButton>
               <SecondaryButton onClick={() => window.print()}>
                 <Printer className="h-4 w-4" /> Print
               </SecondaryButton>
