@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
+import { Building2, Calendar, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse } from "../lib/api";
 import { HealthPage } from "./HealthPage";
@@ -86,31 +86,43 @@ interface GSTRuleRow {
 export function ReportsPage() {
   const [tab, setTab] = useState<"financial" | "gst" | "operational">("financial");
   const [range, setRange] = useState("month");
+  const [dateFrom, setDateFrom] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const rangeQuery =
+    range === "custom"
+      ? `range=custom&date_from=${dateFrom}&date_to=${dateTo}`
+      : `range=${range}`;
 
   const { data: fin } = useQuery({
-    queryKey: ["report-financial", range],
-    queryFn: () => apiFetch<FinancialReport>(`/reports/financial/?range=${range}`),
+    queryKey: ["report-financial", range, dateFrom, dateTo],
+    queryFn: () => apiFetch<FinancialReport>(`/reports/financial/?${rangeQuery}`),
     enabled: tab === "financial",
   });
 
   const { data: gst } = useQuery({
-    queryKey: ["report-gst", range],
-    queryFn: () => apiFetch<GSTReport>(`/reports/gst/?range=${range}`),
+    queryKey: ["report-gst", range, dateFrom, dateTo],
+    queryFn: () => apiFetch<GSTReport>(`/reports/gst/?${rangeQuery}`),
     enabled: tab === "gst",
   });
 
   const { data: ops } = useQuery({
-    queryKey: ["report-operational", range],
-    queryFn: () => apiFetch<OperationalReport>(`/reports/operational/?range=${range}`),
+    queryKey: ["report-operational", range, dateFrom, dateTo],
+    queryFn: () => apiFetch<OperationalReport>(`/reports/operational/?${rangeQuery}`),
     enabled: tab === "operational",
   });
 
   const exportPath = (fmt: string) =>
-    `/reports/export/?type=${tab}&export_format=${fmt}&range=${range}`;
+    `/reports/export/?type=${tab}&export_format=${fmt}&${rangeQuery}`;
+
+  const exportLabel = range === "custom" ? `${dateFrom}_to_${dateTo}` : range;
 
   return (
     <div className="space-y-6">
-      <div className="print:hidden">
+      <div className="print:hidden space-y-3">
         <PageHeader
           title="Reports & Analytics"
           subtitle="Financial, GST (CGST/SGST/IGST/SAC/ITC), and Operational reports with export."
@@ -125,11 +137,18 @@ export function ReportsPage() {
                 <option value="week">This Week</option>
                 <option value="month">This Month</option>
                 <option value="fy">This Financial Year</option>
+                <option value="custom">Custom Calendar</option>
               </select>
               <SecondaryButton
                 size="sm"
+                onClick={() => setRange(range === "custom" ? "month" : "custom")}
+              >
+                <Calendar className="h-3.5 w-3.5" /> {range === "custom" ? "Hide Calendar" : "Calendar"}
+              </SecondaryButton>
+              <SecondaryButton
+                size="sm"
                 onClick={() =>
-                  downloadAuthenticatedFile(exportPath("csv"), `${tab}_report_${range}.csv`)
+                  downloadAuthenticatedFile(exportPath("csv"), `${tab}_report_${exportLabel}.csv`)
                 }
               >
                 <FileDown className="h-3.5 w-3.5" /> CSV
@@ -137,7 +156,7 @@ export function ReportsPage() {
               <SecondaryButton
                 size="sm"
                 onClick={() =>
-                  downloadAuthenticatedFile(exportPath("xlsx"), `${tab}_report_${range}.xlsx`)
+                  downloadAuthenticatedFile(exportPath("xlsx"), `${tab}_report_${exportLabel}.xlsx`)
                 }
               >
                 <FileDown className="h-3.5 w-3.5" /> Excel
@@ -145,7 +164,7 @@ export function ReportsPage() {
               <SecondaryButton
                 size="sm"
                 onClick={() =>
-                  downloadAuthenticatedFile(exportPath("pdf"), `${tab}_report_${range}.pdf`)
+                  downloadAuthenticatedFile(exportPath("pdf"), `${tab}_report_${exportLabel}.pdf`)
                 }
               >
                 <FileDown className="h-3.5 w-3.5" /> PDF
@@ -156,6 +175,35 @@ export function ReportsPage() {
             </>
           }
         />
+
+        {range === "custom" && (
+          <div className="ds-card px-4 py-3 flex flex-wrap items-center gap-3 text-sm">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <Calendar className="h-4 w-4 text-[var(--accent-primary)]" />
+              Select Date Range:
+            </span>
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <span>From</span>
+              <input
+                type="date"
+                value={dateFrom}
+                max={dateTo}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="ds-input py-1.5 px-3 text-xs"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <span>To</span>
+              <input
+                type="date"
+                value={dateTo}
+                min={dateFrom}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="ds-input py-1.5 px-3 text-xs"
+              />
+            </label>
+          </div>
+        )}
       </div>
 
       <div className="inline-flex rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 print:hidden">

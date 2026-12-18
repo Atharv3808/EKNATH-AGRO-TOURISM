@@ -39,10 +39,13 @@ export interface Customer {
 
 export interface Service {
   id: number;
+  category?: number;
   name: string;
   code: string;
   unit: string;
   base_price: string;
+  sac_code?: string;
+  default_gst_rate?: string;
   category_name: string;
   is_active: boolean;
 }

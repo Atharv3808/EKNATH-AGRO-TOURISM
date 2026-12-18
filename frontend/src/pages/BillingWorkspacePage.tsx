@@ -12,6 +12,7 @@ import {
   type Invoice,
   type InvoiceItem,
   type PaginatedResponse,
+  type Service,
   type ServiceCategoryRecord,
 } from "../lib/api";
 
@@ -40,6 +41,7 @@ interface BackendCalcResponse {
 
 interface WorkspaceItem extends InvoiceItem {
   service_category?: number | null;
+  item_code?: string;
   is_tax_overridden?: boolean;
   tax_override_reason?: string;
 }
@@ -66,6 +68,10 @@ export function BillingWorkspacePage() {
   const [saving, setSaving] = useState(false);
   const [calcResult, setCalcResult] = useState<BackendCalcResponse | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategoryRecord | null>(null);
+  const [draftServiceId, setDraftServiceId] = useState("");
+  const [draftItemCode, setDraftItemCode] = useState("");
+  const [draftSacCode, setDraftSacCode] = useState("");
+  const [draftGstRate, setDraftGstRate] = useState("0.00");
   const [draftDesc, setDraftDesc] = useState("");
   const [draftQty, setDraftQty] = useState("1.00");
   const [draftPrice, setDraftPrice] = useState("0.00");
@@ -73,7 +79,9 @@ export function BillingWorkspacePage() {
 
   const [items, setItems] = useState<WorkspaceItem[]>([
     {
+      service: null,
       service_category: null,
+      item_code: "",
       description: "",
       sac_code: "",
       quantity: "1.00",
@@ -94,6 +102,11 @@ export function BillingWorkspacePage() {
   const { data: categories, isLoading: categoriesLoading } = useQuery({
     queryKey: ["gst-categories-billing"],
     queryFn: () => apiFetch<PaginatedResponse<ServiceCategoryRecord>>("/gst/categories/?is_active=true"),
+  });
+
+  const { data: services } = useQuery({
+    queryKey: ["services-billing"],
+    queryFn: () => apiFetch<PaginatedResponse<Service>>("/services/?is_active=true"),
   });
 
   const { data: linkedBooking } = useQuery({
@@ -157,7 +170,7 @@ export function BillingWorkspacePage() {
               unit_price: it.unit_price || "0.00",
               discount_amount: it.discount_amount || "0.00",
               is_tax_inclusive: Boolean(it.is_tax_inclusive),
-              ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
+              ...(it.is_tax_overridden || Number(it.gst_rate) > 0 ? { gst_rate: it.gst_rate } : {}),
             })),
           }),
         });
@@ -191,7 +204,9 @@ export function BillingWorkspacePage() {
     setItems((prev) => [
       ...prev,
       {
+        service: null,
         service_category: null,
+        item_code: "",
         description: "",
         sac_code: "",
         quantity: "1.00",
@@ -206,11 +221,28 @@ export function BillingWorkspacePage() {
   };
 
   const handleSelectCard = (cat: ServiceCategoryRecord) => {
+    const catServices = (services?.results || []).filter((s) => s.category === cat.id);
+    const firstSvc = catServices[0] || null;
     setSelectedCategory(cat);
-    setDraftDesc(cat.name);
+    setDraftServiceId(firstSvc ? String(firstSvc.id) : "");
+    setDraftItemCode(firstSvc ? firstSvc.code : cat.code);
+    setDraftSacCode(firstSvc?.sac_code || cat.gst_summary?.sac_code || "");
+    setDraftGstRate(firstSvc?.default_gst_rate || cat.gst_summary?.gst_rate || "0.00");
+    setDraftDesc(firstSvc ? firstSvc.name : cat.name);
     setDraftQty("1.00");
-    setDraftPrice(cat.starting_price || "0.00");
+    setDraftPrice(firstSvc ? firstSvc.base_price : cat.starting_price || "0.00");
     setDraftDiscount("0.00");
+  };
+
+  const handleDraftServiceChange = (svcIdStr: string) => {
+    setDraftServiceId(svcIdStr);
+    const svc = (services?.results || []).find((s) => String(s.id) === svcIdStr);
+    if (!svc) return;
+    setDraftItemCode(svc.code);
+    setDraftSacCode(svc.sac_code || selectedCategory?.gst_summary?.sac_code || "");
+    setDraftGstRate(svc.default_gst_rate || selectedCategory?.gst_summary?.gst_rate || "0.00");
+    setDraftDesc(svc.name);
+    setDraftPrice(svc.base_price || "0.00");
   };
 
   const handleAddSelectedCategory = () => {
@@ -218,13 +250,15 @@ export function BillingWorkspacePage() {
     setItems((prev) => [
       ...prev.filter((r) => r.description.trim() !== "" || Number(r.unit_price) > 0),
       {
+        service: draftServiceId ? Number(draftServiceId) : null,
         service_category: selectedCategory.id,
+        item_code: draftItemCode,
         description: draftDesc || selectedCategory.name,
-        sac_code: selectedCategory.gst_summary?.sac_code || "",
+        sac_code: draftSacCode || selectedCategory.gst_summary?.sac_code || "",
         quantity: draftQty || "1.00",
         unit_price: draftPrice || "0.00",
         discount_amount: draftDiscount || "0.00",
-        gst_rate: selectedCategory.gst_summary?.gst_rate || "0.00",
+        gst_rate: draftGstRate || selectedCategory.gst_summary?.gst_rate || "0.00",
         is_tax_inclusive: false,
         is_tax_overridden: false,
         tax_override_reason: "",
@@ -235,6 +269,118 @@ export function BillingWorkspacePage() {
 
   const updateRow = (idx: number, patch: Partial<WorkspaceItem>) => {
     setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const handleRowServiceChange = (idx: number, svcId: number | null) => {
+    if (!svcId) {
+      updateRow(idx, { service: null });
+      return;
+    }
+    const svc = (services?.results || []).find((s) => s.id === svcId);
+    if (!svc) {
+      updateRow(idx, { service: svcId });
+      return;
+    }
+    const cat = (categories?.results || []).find((c) => c.id === svc.category);
+    updateRow(idx, {
+      service: svc.id,
+      service_category: svc.category ?? null,
+      item_code: svc.code,
+      sac_code: svc.sac_code || cat?.gst_summary?.sac_code || "",
+      description: svc.name,
+      unit_price: svc.base_price || "0.00",
+      gst_rate: svc.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+    });
+  };
+
+  const handleRowCategoryChange = (idx: number, catId: number | null) => {
+    if (!catId) {
+      updateRow(idx, { service_category: null });
+      return;
+    }
+    const cat = (categories?.results || []).find((c) => c.id === catId);
+    const firstSvc = (services?.results || []).find((s) => s.category === catId);
+    const current = items[idx];
+    updateRow(idx, {
+      service_category: catId,
+      ...(firstSvc && !current?.service
+        ? {
+            service: firstSvc.id,
+            item_code: firstSvc.code,
+            description: current?.description || firstSvc.name,
+            unit_price: Number(current?.unit_price) > 0 ? current.unit_price : firstSvc.base_price,
+            sac_code: firstSvc.sac_code || cat?.gst_summary?.sac_code || "",
+            gst_rate: firstSvc.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+          }
+        : {
+            sac_code: current?.sac_code || cat?.gst_summary?.sac_code || "",
+            gst_rate: cat?.gst_summary?.gst_rate || current?.gst_rate || "0.00",
+            ...(Number(current?.unit_price) === 0 && cat?.starting_price
+              ? { unit_price: cat.starting_price }
+              : {}),
+          }),
+    });
+  };
+
+  const handleRowItemCodeChange = (idx: number, rawCode: string) => {
+    const normalized = rawCode.trim().toUpperCase();
+    if (!normalized) {
+      updateRow(idx, { item_code: rawCode });
+      return;
+    }
+
+    const matchedService = (services?.results || []).find(
+      (s) => s.code.toUpperCase() === normalized
+    );
+    if (matchedService) {
+      const cat = (categories?.results || []).find((c) => c.id === matchedService.category);
+      updateRow(idx, {
+        item_code: rawCode,
+        service: matchedService.id,
+        service_category: matchedService.category ?? null,
+        description: matchedService.name,
+        sac_code: matchedService.sac_code || cat?.gst_summary?.sac_code || "",
+        unit_price: matchedService.base_price || "0.00",
+        gst_rate: matchedService.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+      });
+      return;
+    }
+
+    const matchedCategory = (categories?.results || []).find(
+      (c) =>
+        c.code.toUpperCase() === normalized ||
+        (c.gst_summary?.sac_code || "").toUpperCase() === normalized
+    );
+    if (matchedCategory) {
+      const firstSvc = (services?.results || []).find((s) => s.category === matchedCategory.id);
+      const current = items[idx];
+      updateRow(idx, {
+        item_code: rawCode,
+        service_category: matchedCategory.id,
+        sac_code: matchedCategory.gst_summary?.sac_code || firstSvc?.sac_code || normalized,
+        gst_rate: matchedCategory.gst_summary?.gst_rate || firstSvc?.default_gst_rate || "0.00",
+        ...(Number(current?.unit_price) === 0 && (firstSvc?.base_price || matchedCategory.starting_price)
+          ? { unit_price: firstSvc?.base_price || matchedCategory.starting_price || "0.00" }
+          : {}),
+      });
+      return;
+    }
+
+    const matchedBySac = (services?.results || []).find(
+      (s) => (s.sac_code || "").toUpperCase() === normalized
+    );
+    if (matchedBySac) {
+      const current = items[idx];
+      updateRow(idx, {
+        item_code: rawCode,
+        service_category: current?.service_category ?? matchedBySac.category ?? null,
+        sac_code: matchedBySac.sac_code || normalized,
+        gst_rate: matchedBySac.default_gst_rate || "0.00",
+      });
+      return;
+    }
+
+    updateRow(idx, { item_code: rawCode });
   };
 
   const removeRow = (idx: number) => {
@@ -268,7 +414,7 @@ export function BillingWorkspacePage() {
           is_tax_inclusive: it.is_tax_inclusive,
           is_tax_overridden: Boolean(it.is_tax_overridden),
           tax_override_reason: it.tax_override_reason || "",
-          ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
+          ...(it.is_tax_overridden || Number(it.gst_rate) > 0 ? { gst_rate: it.gst_rate } : {}),
         })),
       };
 
@@ -483,8 +629,8 @@ export function BillingWorkspacePage() {
                       Configure: {selectedCategory.name}
                     </p>
                     <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      {selectedCategory.gst_summary
-                        ? `SAC ${selectedCategory.gst_summary.sac_code} • GST ${selectedCategory.gst_summary.gst_rate}% (CGST ${selectedCategory.gst_summary.cgst_rate}% + SGST ${selectedCategory.gst_summary.sgst_rate}%)`
+                      {draftSacCode || selectedCategory.gst_summary
+                        ? `SAC ${draftSacCode || selectedCategory.gst_summary?.sac_code || "—"} • GST ${draftGstRate}%`
                         : "Configurable GST rule (calculated by backend)"}
                     </p>
                   </div>
@@ -492,6 +638,32 @@ export function BillingWorkspacePage() {
                     Close
                   </SecondaryButton>
                 </div>
+
+                {(services?.results || []).some((s) => s.category === selectedCategory.id) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <select
+                      value={draftServiceId}
+                      onChange={(e) => handleDraftServiceChange(e.target.value)}
+                      className="ds-input"
+                    >
+                      <option value="">-- Select Service --</option>
+                      {(services?.results || [])
+                        .filter((s) => s.category === selectedCategory.id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.code} — {s.name} (₹{s.base_price})
+                          </option>
+                        ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={draftItemCode}
+                      onChange={(e) => setDraftItemCode(e.target.value)}
+                      placeholder="Item / SAC Code"
+                      className="ds-input font-mono text-xs"
+                    />
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <input
@@ -548,6 +720,24 @@ export function BillingWorkspacePage() {
               </SecondaryButton>
             }
           >
+            <datalist id="billing-item-codes">
+              {(services?.results || []).map((s) => (
+                <option key={`svc-${s.id}`} value={s.code}>
+                  {s.name} (₹{s.base_price}, GST {s.default_gst_rate || "0"}%)
+                </option>
+              ))}
+              {Array.from(
+                new Set(
+                  (services?.results || [])
+                    .map((s) => s.sac_code)
+                    .filter((sac): sac is string => Boolean(sac))
+                )
+              ).map((sac) => (
+                <option key={`sac-${sac}`} value={sac}>
+                  SAC {sac}
+                </option>
+              ))}
+            </datalist>
             <div className="space-y-3">
               {items.map((it, idx) => {
                 const lineCalc = calcResult?.lines?.[idx];
@@ -557,16 +747,42 @@ export function BillingWorkspacePage() {
                     className="space-y-3 bg-[var(--bg-canvas)]/60 p-4 rounded-2xl border border-[var(--border-subtle)]"
                   >
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                      <input
+                        type="text"
+                        list="billing-item-codes"
+                        placeholder="Item / SAC Code"
+                        value={it.item_code || it.sac_code || ""}
+                        onChange={(e) => handleRowItemCodeChange(idx, e.target.value)}
+                        className="md:col-span-2 ds-input py-1.5 text-xs font-mono"
+                      />
+                      <select
+                        value={it.service || ""}
+                        onChange={(e) =>
+                          handleRowServiceChange(
+                            idx,
+                            e.target.value ? Number(e.target.value) : null
+                          )
+                        }
+                        className="md:col-span-3 ds-input py-1.5 text-xs"
+                      >
+                        <option value="">-- Select Service --</option>
+                        {(services?.results || []).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} (₹{s.base_price})
+                          </option>
+                        ))}
+                      </select>
                       <select
                         value={it.service_category || ""}
                         onChange={(e) =>
-                          updateRow(idx, {
-                            service_category: e.target.value ? Number(e.target.value) : null,
-                          })
+                          handleRowCategoryChange(
+                            idx,
+                            e.target.value ? Number(e.target.value) : null
+                          )
                         }
-                        className="md:col-span-4 ds-input py-1.5 text-xs"
+                        className="md:col-span-2 ds-input py-1.5 text-xs"
                       >
-                        <option value="">-- GST Service Category --</option>
+                        <option value="">-- GST Category --</option>
                         {categories?.results.map((cat) => (
                           <option key={cat.id} value={cat.id}>
                             {cat.name}
@@ -578,7 +794,7 @@ export function BillingWorkspacePage() {
                         placeholder="Service Description"
                         value={it.description}
                         onChange={(e) => updateRow(idx, { description: e.target.value })}
-                        className="md:col-span-3 ds-input py-1.5 text-xs"
+                        className="md:col-span-2 ds-input py-1.5 text-xs"
                       />
                       <input
                         type="number"
@@ -594,14 +810,6 @@ export function BillingWorkspacePage() {
                         placeholder="Rate"
                         value={it.unit_price}
                         onChange={(e) => updateRow(idx, { unit_price: e.target.value })}
-                        className="md:col-span-2 ds-input py-1.5 text-xs"
-                      />
-                      <input
-                        type="number"
-                        step="0.01"
-                        placeholder="Disc"
-                        value={it.discount_amount}
-                        onChange={(e) => updateRow(idx, { discount_amount: e.target.value })}
                         className="md:col-span-1 ds-input py-1.5 text-xs"
                       />
                       <button
@@ -631,17 +839,30 @@ export function BillingWorkspacePage() {
                           ₹{lineCalc?.line_total || "0.00"}
                         </strong>
                       </div>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(it.is_tax_overridden)}
-                          onChange={(e) =>
-                            updateRow(idx, { is_tax_overridden: e.target.checked })
-                          }
-                          className="rounded accent-[var(--accent-primary)]"
-                        />
-                        <span>Override Tax (Auth)</span>
-                      </label>
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5">
+                          <span>Disc ₹</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={it.discount_amount}
+                            onChange={(e) => updateRow(idx, { discount_amount: e.target.value })}
+                            className="w-20 ds-input py-1 px-2 text-xs"
+                          />
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(it.is_tax_overridden)}
+                            onChange={(e) =>
+                              updateRow(idx, { is_tax_overridden: e.target.checked })
+                            }
+                            className="rounded accent-[var(--accent-primary)]"
+                          />
+                          <span>Override Tax (Auth)</span>
+                        </label>
+                      </div>
                     </div>
 
                     {it.is_tax_overridden && (
