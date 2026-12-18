@@ -175,9 +175,12 @@ class InvoiceItem(models.Model):
         related_name="invoice_items",
     )
     description = models.CharField(max_length=255)
+    item_code = models.CharField(max_length=50, blank=True)
     sac_code = models.CharField(max_length=10, blank=True)
     quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1.00"))
     unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    original_unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    is_price_overridden = models.BooleanField(default=False)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     is_tax_inclusive = models.BooleanField(default=False)
 
@@ -364,3 +367,47 @@ class InvoiceTemplateConfig(models.Model):
 
     def __str__(self) -> str:
         return f"InvoiceTemplateConfig ({self.business_name_en})"
+
+
+class PriceAuditLog(models.Model):
+    """Audit trail for manual service price overrides on invoices."""
+
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="price_audit_logs",
+    )
+    invoice_item = models.ForeignKey(
+        InvoiceItem,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="price_audit_logs",
+    )
+    service = models.ForeignKey(
+        "catalog.Service",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="price_audit_logs",
+    )
+    item_code = models.CharField(max_length=50, blank=True)
+    default_price = models.DecimalField(max_digits=12, decimal_places=2)
+    overridden_price = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.CharField(max_length=255, blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="price_audit_logs",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.item_code or 'ITEM'}: {self.default_price} -> {self.overridden_price}"

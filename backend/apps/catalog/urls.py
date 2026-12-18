@@ -5,6 +5,7 @@ from .views import (
     ResourceViewSet,
     ServiceCategoryImageViewSet,
     ServiceCategoryViewSet,
+    ServiceLookupView,
     ServiceViewSet,
 )
 
@@ -15,5 +16,6 @@ router.register("services", ServiceViewSet, basename="service")
 router.register("resources", ResourceViewSet, basename="resource")
 
 urlpatterns = [
+    path("services/lookup/", ServiceLookupView.as_view(), name="service-lookup"),
     path("", include(router.urls)),
 ]

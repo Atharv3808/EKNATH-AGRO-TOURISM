@@ -2,9 +2,10 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, Calendar, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
 import { Link } from "react-router-dom";
-import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse } from "../lib/api";
+import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse, type ServiceCategoryRecord } from "../lib/api";
 import { HealthPage } from "./HealthPage";
 import { InvoiceCustomizationPanel } from "../components/InvoiceCustomizationPanel";
+import { CalendarReport } from "../components/CalendarReport";
 import { PageHeader, PrimaryButton, SecondaryButton } from "../components/ui";
 import { StatusBadge } from "../components/StatusBadge";
 
@@ -84,13 +85,22 @@ interface GSTRuleRow {
 }
 
 export function ReportsPage() {
-  const [tab, setTab] = useState<"financial" | "gst" | "operational">("financial");
+  const [tab, setTab] = useState<"calendar" | "financial" | "gst" | "operational">("calendar");
   const [range, setRange] = useState("month");
   const [dateFrom, setDateFrom] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
   });
   const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [filterCategory, setFilterCategory] = useState("");
+  const [filterItemCode, setFilterItemCode] = useState("");
+  const [filterPaymentStatus, setFilterPaymentStatus] = useState("");
+  const [filterInvoiceStatus, setFilterInvoiceStatus] = useState("");
+
+  const { data: categories } = useQuery({
+    queryKey: ["report-categories"],
+    queryFn: () => apiFetch<PaginatedResponse<ServiceCategoryRecord>>("/gst/categories/?is_active=true"),
+  });
 
   const rangeQuery =
     range === "custom"
@@ -115,8 +125,10 @@ export function ReportsPage() {
     enabled: tab === "operational",
   });
 
-  const exportPath = (fmt: string) =>
-    `/reports/export/?type=${tab}&export_format=${fmt}&${rangeQuery}`;
+  const exportPath = (fmt: string) => {
+    const exportType = tab === "calendar" ? "financial" : tab;
+    return `/reports/export/?type=${exportType}&export_format=${fmt}&${rangeQuery}`;
+  };
 
   const exportLabel = range === "custom" ? `${dateFrom}_to_${dateTo}` : range;
 
@@ -206,8 +218,8 @@ export function ReportsPage() {
         )}
       </div>
 
-      <div className="inline-flex rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 print:hidden">
-        {(["financial", "gst", "operational"] as const).map((t) => (
+      <div className="inline-flex flex-wrap rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 print:hidden">
+        {(["calendar", "financial", "gst", "operational"] as const).map((t) => (
           <button
             key={t}
             type="button"
@@ -218,10 +230,64 @@ export function ReportsPage() {
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {t === "gst" ? "GST Summary" : t}
+            {t === "gst" ? "GST Summary" : t === "calendar" ? "Calendar Report" : t}
           </button>
         ))}
       </div>
+
+      {tab === "calendar" && (
+        <div className="space-y-4">
+          <div className="ds-card p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 print:hidden">
+            <select
+              value={filterCategory}
+              onChange={(e) => setFilterCategory(e.target.value)}
+              className="ds-input py-1.5 text-xs"
+            >
+              <option value="">All Service Categories</option>
+              {(categories?.results || []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={filterItemCode}
+              onChange={(e) => setFilterItemCode(e.target.value)}
+              placeholder="Filter by Item / SAC Code..."
+              className="ds-input py-1.5 text-xs font-mono"
+            />
+            <select
+              value={filterPaymentStatus}
+              onChange={(e) => setFilterPaymentStatus(e.target.value)}
+              className="ds-input py-1.5 text-xs"
+            >
+              <option value="">All Payment Statuses</option>
+              <option value="PAID">Paid</option>
+              <option value="PARTIAL">Partial</option>
+              <option value="UNPAID">Unpaid</option>
+            </select>
+            <select
+              value={filterInvoiceStatus}
+              onChange={(e) => setFilterInvoiceStatus(e.target.value)}
+              className="ds-input py-1.5 text-xs"
+            >
+              <option value="">All Invoice Statuses</option>
+              <option value="DRAFT">Draft</option>
+              <option value="ISSUED">Issued</option>
+              <option value="PARTIALLY_PAID">Partially Paid</option>
+              <option value="PAID">Paid</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </div>
+          <CalendarReport
+            serviceCategory={filterCategory}
+            itemCode={filterItemCode}
+            paymentStatus={filterPaymentStatus}
+            invoiceStatus={filterInvoiceStatus}
+          />
+        </div>
+      )}
 
       {tab === "financial" && fin && (
         <section className="ds-card p-6 space-y-5">

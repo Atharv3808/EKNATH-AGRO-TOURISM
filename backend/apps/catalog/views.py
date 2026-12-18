@@ -1,13 +1,20 @@
+from decimal import Decimal, InvalidOperation
 from django.core.files.base import ContentFile
+from django.utils import timezone
+from django.utils.dateparse import parse_date
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsManagerOrAbove, ReadAllStaffWriteManagerOrAbove
+from apps.accounts.permissions import IsManagerOrAbove, IsStaffOrAbove, ReadAllStaffWriteManagerOrAbove
 from apps.core.audit import log_audit_event
+from apps.core.models import BusinessProfile
+from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule
 
 from .image_utils import optimize_category_image
 from .models import Resource, Service, ServiceCategory, ServiceCategoryImage
@@ -171,6 +178,79 @@ def _sync_primary_image_to_category(gallery_item: ServiceCategoryImage) -> None:
     cat.image.save(filename, ContentFile(content), save=False)
     cat.image_alt_text = gallery_item.alt_text or cat.name
     cat.save(update_fields=["image", "image_alt_text", "updated_at"])
+
+
+class ServiceLookupView(APIView):
+    """Resolve item/service code -> service details, default price, and applicable GST rates."""
+
+    permission_classes = [IsStaffOrAbove]
+
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        code = (request.query_params.get("code") or "").strip()
+        if not code:
+            return Response({"detail": "Query parameter 'code' is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        svc = (
+            Service.objects.select_related("category")
+            .filter(code__iexact=code, is_active=True)
+            .first()
+        )
+        if not svc:
+            svc = (
+                Service.objects.select_related("category")
+                .filter(sac_code__iexact=code, is_active=True)
+                .first()
+            )
+        if not svc:
+            return Response({"detail": f"No active service found for code '{code}'."}, status=status.HTTP_404_NOT_FOUND)
+
+        raw_price = request.query_params.get("unit_price")
+        try:
+            unit_price = Decimal(raw_price) if raw_price is not None else svc.base_price
+        except (InvalidOperation, TypeError):
+            unit_price = svc.base_price
+
+        inv_date = parse_date(request.query_params.get("invoice_date", "")) or timezone.localdate()
+        profile = BusinessProfile.objects.filter(is_active=True).first()
+        biz_state = profile.state_code if profile else "27"
+        cust_state = (request.query_params.get("customer_state_code") or biz_state).strip()
+
+        rule = find_applicable_approved_rule(
+            service_category_id=svc.category_id,
+            sac_code=svc.sac_code,
+            unit_price=unit_price,
+            as_of_date=inv_date,
+        )
+        calc = calculate_line_gst(
+            quantity=Decimal("1.00"),
+            unit_price=unit_price,
+            gst_rate=svc.default_gst_rate if rule is None else None,
+            business_state_code=biz_state,
+            customer_state_code=cust_state,
+            sac_code=svc.sac_code,
+            itc_eligible=svc.itc_eligible,
+            rule_version=rule,
+        )
+        return Response(
+            {
+                "id": svc.id,
+                "code": svc.code,
+                "name": svc.name,
+                "description": svc.description,
+                "category": svc.category_id,
+                "category_name": svc.category.name,
+                "unit": svc.unit,
+                "default_price": str(svc.base_price),
+                "sac_code": calc.sac_code or svc.sac_code,
+                "gst_rate": str(calc.gst_rate),
+                "cgst_rate": str(calc.cgst_rate),
+                "sgst_rate": str(calc.sgst_rate),
+                "igst_rate": str(calc.igst_rate),
+                "itc_eligible": calc.itc_eligible,
+                "rule_version_id": calc.rule_version_id,
+            }
+        )
 
 
 class ServiceCategoryImageViewSet(viewsets.ModelViewSet):

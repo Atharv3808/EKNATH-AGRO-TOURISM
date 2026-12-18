@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO, StringIO
 
-from django.db.models import Count, F, Sum
+from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from openpyxl import Workbook
 from reportlab.lib import colors
@@ -12,7 +12,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from apps.billing.models import Invoice, InvoiceItem, InvoiceStatus
+from apps.billing.models import Invoice, InvoiceItem, InvoiceStatus, InvoiceType
 from apps.bookings.models import Booking
 from apps.catalog.models import OccupancyStatus, Resource
 from apps.expenses.models import Expense
@@ -384,3 +384,165 @@ def export_report_pdf(title: str, headers: list[str], rows: list[list]) -> bytes
     elements.append(tbl)
     doc.build(elements)
     return buf.getvalue()
+
+
+def build_calendar_report(
+    view_mode: str,
+    anchor_date: date,
+    *,
+    service_category: int | None = None,
+    item_code: str | None = None,
+    payment_status: str | None = None,
+    invoice_status: str | None = None,
+) -> dict:
+    """
+    Build calendar-based business report for monthly, weekly, or daily window,
+    including per-day metrics and the 12-metric summary for the selected date.
+    """
+    import calendar as py_calendar
+    from datetime import timedelta
+
+    if view_mode == "daily":
+        start_date = anchor_date
+        end_date = anchor_date
+    elif view_mode == "weekly":
+        start_date = anchor_date - timedelta(days=anchor_date.weekday())
+        end_date = start_date + timedelta(days=6)
+    else:
+        view_mode = "monthly"
+        last_day = py_calendar.monthrange(anchor_date.year, anchor_date.month)[1]
+        start_date = anchor_date.replace(day=1)
+        end_date = anchor_date.replace(day=last_day)
+
+    inv_qs = Invoice.objects.filter(
+        deleted_at__isnull=True,
+        invoice_date__range=[start_date, end_date],
+    ).exclude(invoice_type=InvoiceType.CREDIT_NOTE)
+
+    if invoice_status:
+        inv_qs = inv_qs.filter(status=invoice_status)
+    if payment_status:
+        inv_qs = inv_qs.filter(payment_status=payment_status)
+    if service_category:
+        inv_qs = inv_qs.filter(items__service_category_id=service_category).distinct()
+    if item_code:
+        inv_qs = inv_qs.filter(
+            Q(items__item_code__iexact=item_code) | Q(items__sac_code__iexact=item_code)
+        ).distinct()
+
+    bookings_qs = Booking.objects.filter(
+        deleted_at__isnull=True,
+        booking_date__range=[start_date, end_date],
+    ).exclude(status="CANCELLED")
+
+    payments_qs = Payment.objects.filter(
+        payment_date__date__range=[start_date, end_date],
+    )
+
+    days_map: dict[date, dict] = {}
+    cur = start_date
+    while cur <= end_date:
+        days_map[cur] = {
+            "date": str(cur),
+            "invoice_count": 0,
+            "total_sales": Decimal("0.00"),
+            "taxable_amount": Decimal("0.00"),
+            "cgst_amount": Decimal("0.00"),
+            "sgst_amount": Decimal("0.00"),
+            "igst_amount": Decimal("0.00"),
+            "total_gst": Decimal("0.00"),
+            "total_discounts": Decimal("0.00"),
+            "amount_received": Decimal("0.00"),
+            "pending_amount": Decimal("0.00"),
+            "cancelled_invoices": 0,
+            "booking_count": 0,
+            "payment_status": "NONE",
+        }
+        cur += timedelta(days=1)
+
+    for inv in inv_qs.prefetch_related("items"):
+        bucket = days_map.get(inv.invoice_date)
+        if not bucket:
+            continue
+        if inv.status == InvoiceStatus.CANCELLED:
+            bucket["cancelled_invoices"] += 1
+            continue
+        bucket["invoice_count"] += 1
+        bucket["total_sales"] += inv.grand_total
+        bucket["taxable_amount"] += inv.taxable_amount
+        bucket["cgst_amount"] += inv.cgst_amount
+        bucket["sgst_amount"] += inv.sgst_amount
+        bucket["igst_amount"] += inv.igst_amount
+        bucket["total_gst"] += inv.cgst_amount + inv.sgst_amount + inv.igst_amount
+        bucket["total_discounts"] += inv.discount_amount
+        bucket["pending_amount"] += inv.balance_due
+
+    for pay in payments_qs:
+        bucket = days_map.get(pay.payment_date.date())
+        if bucket:
+            if pay.payment_type == "REFUND":
+                bucket["amount_received"] -= pay.amount
+            else:
+                bucket["amount_received"] += pay.amount
+
+    for bk in bookings_qs:
+        bucket = days_map.get(bk.booking_date)
+        if bucket:
+            bucket["booking_count"] += 1
+
+    days_list = []
+    for cur_date in sorted(days_map.keys()):
+        b = days_map[cur_date]
+        if b["invoice_count"] > 0:
+            if b["pending_amount"] <= Decimal("0.00"):
+                b["payment_status"] = "PAID"
+            elif b["amount_received"] > Decimal("0.00"):
+                b["payment_status"] = "PARTIAL"
+            else:
+                b["payment_status"] = "UNPAID"
+        days_list.append(
+            {
+                "date": b["date"],
+                "invoice_count": b["invoice_count"],
+                "total_sales": str(b["total_sales"]),
+                "taxable_amount": str(b["taxable_amount"]),
+                "cgst_amount": str(b["cgst_amount"]),
+                "sgst_amount": str(b["sgst_amount"]),
+                "igst_amount": str(b["igst_amount"]),
+                "total_gst": str(b["total_gst"]),
+                "total_discounts": str(b["total_discounts"]),
+                "amount_received": str(b["amount_received"]),
+                "pending_amount": str(b["pending_amount"]),
+                "cancelled_invoices": b["cancelled_invoices"],
+                "booking_count": b["booking_count"],
+                "payment_status": b["payment_status"],
+            }
+        )
+
+    selected_summary = next((d for d in days_list if d["date"] == str(anchor_date)), None)
+    if selected_summary is None:
+        selected_summary = {
+            "date": str(anchor_date),
+            "invoice_count": 0,
+            "total_sales": "0.00",
+            "taxable_amount": "0.00",
+            "cgst_amount": "0.00",
+            "sgst_amount": "0.00",
+            "igst_amount": "0.00",
+            "total_gst": "0.00",
+            "total_discounts": "0.00",
+            "amount_received": "0.00",
+            "pending_amount": "0.00",
+            "cancelled_invoices": 0,
+            "booking_count": 0,
+            "payment_status": "NONE",
+        }
+
+    return {
+        "view": view_mode,
+        "anchor_date": str(anchor_date),
+        "start_date": str(start_date),
+        "end_date": str(end_date),
+        "days": days_list,
+        "selected_day_summary": selected_summary,
+    }

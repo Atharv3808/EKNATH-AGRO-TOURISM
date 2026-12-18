@@ -158,13 +158,115 @@ RESOURCES_DATA = [
     {"code": "POOL-ZONE", "name": "Swimming Pool & Gazebo Deck", "type": ResourceType.OTHER, "svc": "SVC_POOL_RAINDANCE", "cap": 50, "rate": Decimal("1500.00")},
 ]
 
+STANDARD_SERVICES_DATA = [
+    {
+        "category_code": "COTTAGE_UPTO_7500",
+        "code": "COT001",
+        "name": "Cottage Accommodation",
+        "description": "Standard agro tourism cottage accommodation (per night).",
+        "unit": ServiceUnit.NIGHT,
+        "base_price": Decimal("4500.00"),
+        "weekend_price": Decimal("5500.00"),
+        "sac_code": "996311",
+        "default_gst_rate": Decimal("5.00"),
+    },
+    {
+        "category_code": "TENT_ACCOM",
+        "code": "TENT001",
+        "name": "Tent Accommodation",
+        "description": "Agro camping tent accommodation (per night).",
+        "unit": ServiceUnit.NIGHT,
+        "base_price": Decimal("2200.00"),
+        "weekend_price": Decimal("2600.00"),
+        "sac_code": "996311",
+        "default_gst_rate": Decimal("5.00"),
+    },
+    {
+        "category_code": "DAY_PICNIC",
+        "code": "PIC001",
+        "name": "Day Picnic Charges",
+        "description": "Day picnic package per person.",
+        "unit": ServiceUnit.PLATE,
+        "base_price": Decimal("850.00"),
+        "weekend_price": Decimal("950.00"),
+        "sac_code": "999691",
+        "default_gst_rate": Decimal("18.00"),
+    },
+    {
+        "category_code": "RESTAURANT_FOOD",
+        "code": "FOOD001",
+        "name": "Food & Catering",
+        "description": "Restaurant food & catering service (per person/plate).",
+        "unit": ServiceUnit.PLATE,
+        "base_price": Decimal("500.00"),
+        "weekend_price": Decimal("550.00"),
+        "sac_code": "996331",
+        "default_gst_rate": Decimal("5.00"),
+    },
+    {
+        "category_code": "HALL_BOOKING",
+        "code": "HALL001",
+        "name": "Hall Booking",
+        "description": "Banquet / conference hall rental (per event).",
+        "unit": ServiceUnit.EVENT,
+        "base_price": Decimal("35000.00"),
+        "weekend_price": Decimal("40000.00"),
+        "sac_code": "997212",
+        "default_gst_rate": Decimal("18.00"),
+    },
+    {
+        "category_code": "LAWN_BOOKING",
+        "code": "LAWN001",
+        "name": "Lawn Booking",
+        "description": "Open-air event lawn booking (per event).",
+        "unit": ServiceUnit.EVENT,
+        "base_price": Decimal("45000.00"),
+        "weekend_price": Decimal("50000.00"),
+        "sac_code": "997212",
+        "default_gst_rate": Decimal("18.00"),
+    },
+    {
+        "category_code": "EVENT_MANAGEMENT",
+        "code": "EVT001",
+        "name": "Event Management",
+        "description": "Complete event management and coordination.",
+        "unit": ServiceUnit.EVENT,
+        "base_price": Decimal("25000.00"),
+        "weekend_price": Decimal("28000.00"),
+        "sac_code": "998596",
+        "default_gst_rate": Decimal("18.00"),
+    },
+    {
+        "category_code": "DECORATION_SERVICES",
+        "code": "DEC001",
+        "name": "Decoration Services",
+        "description": "Floral, stage, and thematic event decoration.",
+        "unit": ServiceUnit.FIXED,
+        "base_price": Decimal("18000.00"),
+        "weekend_price": Decimal("20000.00"),
+        "sac_code": "998599",
+        "default_gst_rate": Decimal("18.00"),
+    },
+    {
+        "category_code": "OTHER_ACTIVITIES",
+        "code": "ACT001",
+        "name": "Other Activities",
+        "description": "Agro tourism activities, games, tractor ride, and bonfire.",
+        "unit": ServiceUnit.UNIT,
+        "base_price": Decimal("1200.00"),
+        "weekend_price": Decimal("1500.00"),
+        "sac_code": "999699",
+        "default_gst_rate": Decimal("18.00"),
+    },
+]
+
 
 class Command(BaseCommand):
     help = "Seed realistic Services and physical Resources for Eknath Agro Tourism."
 
     def handle(self, *args, **options):
         svc_created = 0
-        for row in SERVICES_DATA:
+        for row in [*SERVICES_DATA, *STANDARD_SERVICES_DATA]:
             cat = ServiceCategory.objects.filter(code=row["category_code"]).first()
             if not cat:
                 continue

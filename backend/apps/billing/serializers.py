@@ -16,6 +16,7 @@ from .models import (
     InvoiceTaxSnapshot,
     InvoiceTemplateConfig,
     InvoiceType,
+    PriceAuditLog,
 )
 from .services import generate_draft_reference, recalculate_invoice_totals
 
@@ -40,9 +41,12 @@ class InvoiceItemInputSerializer(serializers.ModelSerializer):
             "place_of_supply_rule",
             "gst_rule_version",
             "description",
+            "item_code",
             "sac_code",
             "quantity",
             "unit_price",
+            "original_unit_price",
+            "is_price_overridden",
             "discount_amount",
             "is_tax_inclusive",
             "taxable_value",
@@ -259,16 +263,35 @@ class InvoiceSerializer(serializers.ModelSerializer):
             )
             resolved_supply_type = calc.supply_type
 
+            svc_obj = item.get("service")
+            resolved_item_code = (item.get("item_code") or (svc_obj.code if svc_obj else "")).strip()
+            submitted_price = Decimal(item.get("unit_price", Decimal("0.00")))
+            explicit_price_override = bool(item.get("is_price_overridden", False))
+            is_price_overridden = explicit_price_override
+            original_price = None
+            if explicit_price_override:
+                if actor and not actor.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
+                    raise serializers.ValidationError(
+                        {"items": "Only Manager or Admin can override default service price."}
+                    )
+                original_price = svc_obj.base_price if svc_obj is not None else submitted_price
+            elif svc_obj is not None and svc_obj.base_price > Decimal("0.00") and submitted_price != svc_obj.base_price:
+                is_price_overridden = True
+                original_price = svc_obj.base_price
+
             created_item = InvoiceItem.objects.create(
                 invoice=invoice,
-                service=item.get("service"),
+                service=svc_obj,
                 service_category=svc_cat,
                 booking_item=item.get("booking_item"),
                 gst_rule_version=None if is_overridden else rule,
                 description=item["description"],
+                item_code=resolved_item_code,
                 sac_code=calc.sac_code,
                 quantity=item.get("quantity", Decimal("1.00")),
-                unit_price=item.get("unit_price", Decimal("0.00")),
+                unit_price=submitted_price,
+                original_unit_price=original_price,
+                is_price_overridden=is_price_overridden,
                 discount_amount=item.get("discount_amount", Decimal("0.00")),
                 is_tax_inclusive=item.get("is_tax_inclusive", False),
                 taxable_value=calc.taxable_value,
@@ -284,6 +307,31 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 is_tax_overridden=is_overridden,
                 tax_override_reason=override_reason,
             )
+            if is_price_overridden:
+                PriceAuditLog.objects.create(
+                    invoice=invoice,
+                    invoice_item=created_item,
+                    service=svc_obj,
+                    item_code=resolved_item_code,
+                    default_price=original_price,
+                    overridden_price=submitted_price,
+                    reason=override_reason or "Manual price override on invoice",
+                    changed_by=actor,
+                )
+                if actor:
+                    log_audit_event(
+                        user=actor,
+                        action="UPDATE",
+                        model_name="PriceAuditLog",
+                        object_id=created_item.id,
+                        object_repr=f"{resolved_item_code}: {original_price} -> {submitted_price}",
+                        changes={
+                            "item_code": resolved_item_code,
+                            "default_price": str(original_price),
+                            "overridden_price": str(submitted_price),
+                        },
+                        request=request,
+                    )
             if is_overridden and actor:
                 log_audit_event(
                     user=actor,

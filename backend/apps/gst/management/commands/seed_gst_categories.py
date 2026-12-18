@@ -215,8 +215,16 @@ PROPOSED_CATEGORIES = [
 class Command(BaseCommand):
     help = "Seed the 13 proposed GST Service Categories and initial DRAFT GST rule versions."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--approve",
+            action="store_true",
+            help="Also mark newly seeded or existing DRAFT rules as APPROVED.",
+        )
+
     @transaction.atomic
     def handle(self, *args, **options):
+        approve = bool(options.get("approve"))
         created_count = 0
         for idx, item in enumerate(PROPOSED_CATEGORIES, start=1):
             cat, _ = ServiceCategory.objects.get_or_create(
@@ -252,9 +260,13 @@ class Command(BaseCommand):
                     ),
                     applicability_conditions=item["conditions"],
                     effective_from=date(2026, 4, 1),
-                    approval_status=RuleApprovalStatus.DRAFT,
+                    approval_status=RuleApprovalStatus.APPROVED if approve else RuleApprovalStatus.DRAFT,
                 )
                 created_count += 1
+            elif approve:
+                cfg.rule_versions.filter(approval_status=RuleApprovalStatus.DRAFT).update(
+                    approval_status=RuleApprovalStatus.APPROVED
+                )
         self.stdout.write(
             self.style.SUCCESS(f"Seeded {len(PROPOSED_CATEGORIES)} GST categories ({created_count} new draft rules).")
         )

@@ -19,6 +19,7 @@ from apps.expenses.models import Expense
 from apps.payments.models import Payment, PaymentType
 
 from .services import (
+    build_calendar_report,
     build_financial_report,
     build_gst_report,
     build_operational_report,
@@ -191,6 +192,26 @@ class DashboardSummaryView(APIView):
                 "recent_invoices": recent_invoices,
                 "recent_payments": recent_payments,
             }
+        )
+
+
+class CalendarReportView(APIView):
+    permission_classes = [IsAccountantOrAbove]
+
+    @extend_schema(responses={200: OpenApiTypes.OBJECT})
+    def get(self, request):
+        view_mode = request.query_params.get("view", "monthly")
+        anchor = parse_date(request.query_params.get("date", "")) or timezone.localdate()
+        svc_cat = request.query_params.get("service_category")
+        return Response(
+            build_calendar_report(
+                view_mode,
+                anchor,
+                service_category=int(svc_cat) if svc_cat and svc_cat.isdigit() else None,
+                item_code=(request.query_params.get("item_code") or "").strip() or None,
+                payment_status=(request.query_params.get("payment_status") or "").strip() or None,
+                invoice_status=(request.query_params.get("invoice_status") or "").strip() or None,
+            )
         )
 
 

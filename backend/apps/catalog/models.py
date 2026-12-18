@@ -72,6 +72,7 @@ class ServiceUnit(models.TextChoices):
     EVENT = "EVENT", "Per Event"
     HOUR = "HOUR", "Per Hour"
     UNIT = "UNIT", "Per Unit"
+    FIXED = "FIXED", "Fixed"
 
 
 class Service(models.Model):
