@@ -1,11 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { apiFetch, type PaginatedResponse, type VendorRecord } from "../lib/api";
-import { DataTable, EmptyState, LoadingSkeleton, PageHeader, type DataTableColumn } from "../components/ui";
+import { DataTable, ListSearch, ListPagination, EmptyState, LoadingSkeleton, PageHeader, type DataTableColumn } from "../components/ui";
 
 export function VendorsPage() {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["vendors"],
-    queryFn: () => apiFetch<PaginatedResponse<VendorRecord>>("/vendors/"),
+    placeholderData: keepPreviousData,
+    queryKey: ["vendors", search, page],
+    queryFn: () => apiFetch<PaginatedResponse<VendorRecord>>(`/vendors/?search=${encodeURIComponent(search)}&page=${page}`),
   });
 
   const columns: DataTableColumn<VendorRecord>[] = [
@@ -61,6 +65,8 @@ export function VendorsPage() {
         <DataTable
           columns={columns}
           data={data.results}
+          toolbar={<ListSearch value={search} onChange={v => { setSearch(v); setPage(1); }} placeholder="Search vendors…" />}
+          footer={<ListPagination page={page} count={data.count} hasNext={Boolean(data.next)} onPage={setPage} />}
           rowKey={(v) => v.id}
           emptyState={
             <EmptyState

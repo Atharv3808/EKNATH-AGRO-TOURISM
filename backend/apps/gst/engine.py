@@ -99,31 +99,17 @@ def find_applicable_approved_rule(
             continue
         return rule
 
-    # Fallback for threshold-banded categories (e.g. Cottage up to ₹7,500 vs above ₹7,500):
-    # if a service_category_id was specified but unit_price falls outside its threshold band,
-    # check sibling approved rules sharing the same SAC code (such as 996311 accommodation).
+    # Only explicitly grouped slabs may substitute for the selected category.
     if service_category_id is not None and configuration is None:
-        cat_cfg = GSTConfiguration.objects.filter(
+        groups = list(GSTConfiguration.objects.filter(
             service_category_id=service_category_id, is_active=True
-        ).first()
-        lookup_sac = sac_code or (cat_cfg.sac_code if cat_cfg else "")
-        if lookup_sac:
-            sibling_qs = (
-                GSTRuleVersion.objects.select_related("configuration")
-                .filter(
-                    approval_status=RuleApprovalStatus.APPROVED,
-                    configuration__is_active=True,
-                    configuration__sac_code=lookup_sac,
-                    effective_from__lte=target_date,
-                )
-                .filter(Q(effective_until__isnull=True) | Q(effective_until__gte=target_date))
-                .filter(
-                    Q(unit_rate_threshold_min__isnull=False)
-                    | Q(unit_rate_threshold_max__isnull=False)
-                )
-                .order_by("-effective_from", "-version_number")
-            )
-            for rule in sibling_qs:
+        ).exclude(rate_group="").values_list("rate_group", flat=True).distinct())
+        if len(groups) == 1:
+            siblings = GSTRuleVersion.objects.select_related("configuration").filter(
+                configuration__rate_group=groups[0], configuration__is_active=True,
+                approval_status=RuleApprovalStatus.APPROVED, effective_from__lte=target_date,
+            ).filter(Q(effective_until__isnull=True) | Q(effective_until__gte=target_date))
+            for rule in siblings.order_by("-effective_from", "-version_number"):
                 if rule.unit_rate_threshold_min is not None and unit_price < rule.unit_rate_threshold_min:
                     continue
                 if rule.unit_rate_threshold_max is not None and unit_price > rule.unit_rate_threshold_max:

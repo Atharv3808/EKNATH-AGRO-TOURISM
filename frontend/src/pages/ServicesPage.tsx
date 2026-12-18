@@ -20,6 +20,7 @@ import {
   SecondaryButton,
   type DataTableColumn,
 } from "../components/ui";
+import { ServiceMasterEditor } from "../components/ServiceMasterEditor";
 import { StatusBadge } from "../components/StatusBadge";
 
 export function ServicesPage() {
@@ -679,6 +680,12 @@ export function ServicesPage() {
         </section>
       )}
 
+      <ServiceMasterEditor categories={categories?.results || []}>{edit => (
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="text-lg font-semibold">Service master</h2><p className="text-sm text-[var(--text-secondary)]">Manage item codes, prices and GST category links.</p></div>
+          <PrimaryButton onClick={() => edit()}>Add service</PrimaryButton>
+        </div>
       {/* Configured Services Table */}
       <section className="space-y-3">
         <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -692,7 +699,8 @@ export function ServicesPage() {
         )}
         {data && (
           <DataTable
-            columns={serviceColumns}
+            columns={[...serviceColumns, { key: "edit", header: "Actions", align: "right", render: (service: Service) =>
+              <SecondaryButton size="sm" onClick={() => edit(service)}><Pencil size={14} /> Edit</SecondaryButton> }]}
             data={data.results}
             rowKey={(s) => s.id}
             emptyState={
@@ -704,6 +712,8 @@ export function ServicesPage() {
           />
         )}
       </section>
+      </section>
+      )}</ServiceMasterEditor>
     </div>
   );
 }

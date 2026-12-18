@@ -25,20 +25,20 @@ export function DashboardCard({
       : "text-[var(--text-primary)]";
 
   return (
-    <div className="ds-card p-5 flex flex-col justify-between gap-3 transition-colors hover:border-[var(--accent-primary)]/30">
+    <div className="ds-card p-5 sm:p-6 flex flex-col justify-between gap-3 transition-colors hover:border-[var(--accent-primary)]/30">
       <div className="flex items-start justify-between gap-3">
         <span className="text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
           {label}
         </span>
         {icon && (
-          <div className="h-9 w-9 rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+          <div className="h-10 w-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
             {icon}
           </div>
         )}
       </div>
 
       <div>
-        <div className={`text-2xl font-bold tracking-tight ${valueColor}`}>{value}</div>
+        <div className={`text-3xl font-semibold tracking-tight tabular-nums ${valueColor}`}>{value}</div>
         {(subtitle || badge) && (
           <div className="mt-1.5 flex items-center gap-2 flex-wrap">
             {badge && (

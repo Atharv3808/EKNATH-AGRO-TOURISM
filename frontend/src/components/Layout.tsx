@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-do
 import {
   BarChart3,
   Bell,
-  Briefcase,
+  Sprout,
   CalendarDays,
   ChevronRight,
   CreditCard,
@@ -163,10 +163,10 @@ export function Layout() {
   const SidebarContent = ({ isMobile = false }: { isMobile?: boolean }) => {
     const isCollapsed = !isMobile && collapsed;
     return (
-      <div className="flex flex-col h-full bg-[var(--bg-surface)] text-[var(--text-primary)]">
+      <div className="sidebar-inner flex flex-col h-full">
         {/* Brand Header */}
         <div
-          className={`h-16 px-4 border-b border-[var(--border-subtle)] flex items-center ${
+          className={`sidebar-brand h-20 px-4 border-b border-[var(--border-subtle)] flex items-center ${
             isCollapsed ? "justify-center" : "justify-between"
           }`}
         >
@@ -182,16 +182,16 @@ export function Layout() {
                 className="h-9 w-9 rounded-xl object-contain border border-[var(--border-subtle)] bg-white p-0.5 shrink-0"
               />
             ) : (
-              <div className="h-9 w-9 rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
-                <Briefcase className="h-5 w-5" />
+              <div className="brand-mark h-10 w-10 rounded-xl flex items-center justify-center shrink-0">
+                <Sprout className="h-5 w-5" />
               </div>
             )}
             {!isCollapsed && (
               <div className="min-w-0">
-                <h1 className="text-sm font-bold leading-tight text-[var(--text-primary)] truncate">
+                <h1 className="text-sm font-bold leading-tight text-[#f2f7ed] truncate">
                   Eknath Agro Tourism
                 </h1>
-                <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                <p className="sidebar-muted text-[11px] truncate">
                   Shelke Udyog Samuh
                 </p>
               </div>
@@ -214,7 +214,7 @@ export function Layout() {
           {navGroups.map((group) => (
             <div key={group.title} className="space-y-1">
               {!isCollapsed && (
-                <p className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]/80">
+                <p className="sidebar-muted px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em]">
                   {group.title}
                 </p>
               )}
@@ -228,7 +228,7 @@ export function Layout() {
                     title={isCollapsed ? item.label : undefined}
                     onClick={() => isMobile && setMobileOpen(false)}
                     className={({ isActive }) =>
-                      `group relative flex items-center ${
+                      `sidebar-link group relative flex items-center ${
                         isCollapsed ? "justify-center px-0" : "gap-3 px-3.5"
                       } h-10 rounded-[var(--radius-pill)] text-sm font-medium transition-colors ${
                         isActive
@@ -262,14 +262,14 @@ export function Layout() {
         </nav>
 
         {/* Footer / Collapse & Auth */}
-        <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+        <div className="sidebar-footer p-3 border-t space-y-2">
           {!isMobile && (
             <button
               type="button"
               onClick={() => setCollapsed((c) => !c)}
               className={`w-full flex items-center ${
                 isCollapsed ? "justify-center" : "gap-3 px-3.5"
-              } h-9 rounded-[var(--radius-pill)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] transition`}
+              } sidebar-muted h-9 rounded-[var(--radius-pill)] text-xs font-medium transition`}
               title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
               {isCollapsed ? (
@@ -290,9 +290,9 @@ export function Layout() {
               title={isCollapsed ? "Sign Out" : undefined}
               className={`w-full flex items-center ${
                 isCollapsed ? "justify-center" : "gap-3 px-3.5"
-              } h-9 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-canvas)] transition`}
+              } sidebar-link h-9 rounded-[var(--radius-pill)] border border-[#ffffff30] text-xs font-medium transition`}
             >
-              <LogOut className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <LogOut className="h-3.5 w-3.5 shrink-0" />
               {!isCollapsed && <span>Sign Out</span>}
             </button>
           ) : (
@@ -315,7 +315,7 @@ export function Layout() {
     <div className="h-screen overflow-hidden bg-[var(--bg-canvas)] flex print:h-auto print:overflow-visible print:bg-white">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden md:block shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-200 h-full print:hidden ${
+        className={`workspace-sidebar hidden md:block shrink-0 border-r transition-all duration-200 h-full print:hidden ${
           collapsed ? "w-20" : "w-64"
         }`}
       >
@@ -329,7 +329,7 @@ export function Layout() {
             className="fixed inset-0 bg-black/35"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative w-72 max-w-[85vw] h-full bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] shadow-xl z-10">
+          <aside className="workspace-sidebar relative w-72 max-w-[85vw] h-full border-r border-[var(--border-subtle)] shadow-xl z-10">
             <SidebarContent isMobile />
           </aside>
         </div>
@@ -338,7 +338,7 @@ export function Layout() {
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden print:h-auto print:overflow-visible">
         {/* Top Header */}
-        <header className="h-16 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-subtle)] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 z-30 print:hidden">
+        <header className="workspace-header h-16 shrink-0 border-b border-[var(--border-subtle)] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 z-30 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -386,7 +386,7 @@ export function Layout() {
                 type="text"
                 value={quickJump}
                 onChange={(e) => setQuickJump(e.target.value)}
-                placeholder="Jump to page..."
+                aria-label="Jump to page" placeholder="Jump to page..."
                 className="w-full h-9 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none transition"
               />
             </form>

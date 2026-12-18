@@ -52,6 +52,9 @@ class GSTConfiguration(models.Model):
         choices=PlaceOfSupplyRule.choices,
         default=PlaceOfSupplyRule.IMMOVABLE_OR_PERFORMANCE,
     )
+    rate_group = models.CharField(max_length=50, blank=True, db_index=True,
+        help_text="Shared only by configurations representing slabs of the same service.")
+    requires_supply_confirmation = models.BooleanField(default=False)
     description = models.TextField(blank=True)
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)

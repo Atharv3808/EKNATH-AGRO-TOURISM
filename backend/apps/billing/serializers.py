@@ -6,6 +6,7 @@ from apps.accounts.models import RoleCode
 from apps.core.audit import log_audit_event
 from apps.core.models import BusinessProfile, FinancialYear
 from apps.customers.serializers import CustomerSerializer
+from apps.gst.billing_rules import validate_billing_rule
 from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule
 from apps.gst.models import GSTConfiguration, PlaceOfSupplyRule
 
@@ -61,6 +62,7 @@ class InvoiceItemInputSerializer(serializers.ModelSerializer):
             "itc_eligible",
             "is_tax_overridden",
             "tax_override_reason",
+            "supply_confirmation_reason",
         ]
         read_only_fields = [
             "id",
@@ -219,6 +221,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 config = GSTConfiguration.objects.filter(pk=config_id).first()
 
             svc_cat = item.get("service_category")
+            if svc_cat and item.get("service") and svc_cat.id != item["service"].category_id:
+                raise serializers.ValidationError({"items": "Service and GST category must match."})
             if not svc_cat and item.get("service"):
                 svc_cat = item["service"].category
 
@@ -229,6 +233,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             is_overridden = item.get("is_tax_overridden", False)
             override_reason = item.get("tax_override_reason", "").strip()
             if is_overridden:
+                if item.get("gst_rate") is None:
+                    raise serializers.ValidationError({"items": "Enter the reviewed GST rate for a tax override."})
                 if actor and not actor.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
                     raise serializers.ValidationError(
                         {"items": "Only Manager or Admin can override tax classification."}
@@ -246,6 +252,10 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 as_of_date=invoice.invoice_date,
             )
 
+            validate_billing_rule(
+                rule, category_id=svc_cat.id if svc_cat else None, actor=actor,
+                reason=item.get("supply_confirmation_reason", ""), override=is_overridden,
+            )
             calc = calculate_line_gst(
                 quantity=item.get("quantity", Decimal("1.00")),
                 unit_price=item.get("unit_price", Decimal("0.00")),
@@ -275,7 +285,9 @@ class InvoiceSerializer(serializers.ModelSerializer):
                         {"items": "Only Manager or Admin can override default service price."}
                     )
                 original_price = svc_obj.base_price if svc_obj is not None else submitted_price
-            elif svc_obj is not None and svc_obj.base_price > Decimal("0.00") and submitted_price != svc_obj.base_price:
+            elif svc_obj is not None and submitted_price != svc_obj.base_price:
+                if not actor or not actor.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
+                    raise serializers.ValidationError({"items": "Only a manager or administrator can change a service price."})
                 is_price_overridden = True
                 original_price = svc_obj.base_price
 
@@ -306,6 +318,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
                 itc_eligible=calc.itc_eligible,
                 is_tax_overridden=is_overridden,
                 tax_override_reason=override_reason,
+                supply_confirmation_reason=item.get("supply_confirmation_reason", ""),
             )
             if is_price_overridden:
                 PriceAuditLog.objects.create(
@@ -365,6 +378,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             from django.db.models import Sum
 
             locked_booking = Booking.objects.select_for_update().get(pk=booking.pk)
+            if validated_data["customer"].id != locked_booking.customer_id:
+                raise serializers.ValidationError({"customer": "Customer must match the selected booking."})
             if locked_booking.status in (BookingStatus.CANCELLED, BookingStatus.NO_SHOW):
                 raise serializers.ValidationError(
                     {"booking": f"Cannot generate an invoice for a {locked_booking.status} booking."}
@@ -441,6 +456,9 @@ class InvoiceCancelSerializer(serializers.Serializer):
 
 
 class FromBookingSerializer(serializers.Serializer):
+    supply_confirmations = serializers.DictField(
+        child=serializers.CharField(max_length=255, min_length=3), required=False, default=dict
+    )
     booking_id = serializers.IntegerField()
     booking_item_ids = serializers.ListField(
         child=serializers.IntegerField(),

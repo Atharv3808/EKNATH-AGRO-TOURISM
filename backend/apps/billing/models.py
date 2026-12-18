@@ -196,6 +196,7 @@ class InvoiceItem(models.Model):
     itc_eligible = models.BooleanField(default=False)
     is_tax_overridden = models.BooleanField(default=False)
     tax_override_reason = models.CharField(max_length=255, blank=True)
+    supply_confirmation_reason = models.CharField(max_length=255, blank=True)
 
     class Meta:
         ordering = ["id"]

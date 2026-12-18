@@ -47,6 +47,7 @@ class BookingItemSerializer(serializers.ModelSerializer):
             "description",
             "quantity",
             "unit_price",
+            "discount_amount",
             "line_total",
             "start_datetime",
             "end_datetime",
@@ -57,6 +58,20 @@ class BookingItemSerializer(serializers.ModelSerializer):
             "start_datetime": {"required": False},
             "end_datetime": {"required": False},
         }
+
+    def validate(self, attrs):
+        resource = attrs.get("resource")
+        service = attrs.get("service")
+        if resource and resource.service_id:
+            if service and service.id != resource.service_id:
+                raise serializers.ValidationError({"service": "Select the service linked to this resource, or add a separate line."})
+            attrs["service"] = resource.service
+        qty = attrs.get("quantity", Decimal("1.00"))
+        price = attrs.get("unit_price", Decimal("0.00"))
+        discount = attrs.get("discount_amount", Decimal("0.00"))
+        if qty <= 0 or price < 0 or discount < 0 or discount > qty * price:
+            raise serializers.ValidationError("Quantity must be positive and discount must be between zero and the line amount.")
+        return attrs
 
 
 class BookingLedgerEntrySerializer(serializers.ModelSerializer):
@@ -358,6 +373,7 @@ class BookingSerializer(serializers.ModelSerializer):
                 description=item["description"],
                 quantity=item.get("quantity", Decimal("1.00")),
                 unit_price=item.get("unit_price", Decimal("0.00")),
+                discount_amount=item.get("discount_amount", Decimal("0.00")),
                 start_datetime=item.get("start_datetime") or booking.start_datetime,
                 end_datetime=item.get("end_datetime") or booking.end_datetime,
                 notes=item.get("notes", ""),
@@ -398,6 +414,9 @@ class BookingSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         actor = request.user if request else None
 
+        if items_data is not None and instance.invoices.exclude(status="CANCELLED").filter(deleted_at__isnull=True).exists():
+            raise serializers.ValidationError({"items": "Booking items with an active invoice cannot be replaced. Cancel the invoice first."})
+
         new_start = validated_data.get("start_datetime", instance.start_datetime)
         new_end = validated_data.get("end_datetime", instance.end_datetime)
 
@@ -427,6 +446,7 @@ class BookingSerializer(serializers.ModelSerializer):
                     description=item["description"],
                     quantity=item.get("quantity", Decimal("1.00")),
                     unit_price=item.get("unit_price", Decimal("0.00")),
+                    discount_amount=item.get("discount_amount", Decimal("0.00")),
                     start_datetime=item.get("start_datetime") or new_start,
                     end_datetime=item.get("end_datetime") or new_end,
                     notes=item.get("notes", ""),

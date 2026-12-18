@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Building2, Plus, Search, UserCheck, Users } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import {
 import {
   DashboardCard,
   DataTable,
+  ListPagination,
   EmptyState,
   LoadingSkeleton,
   Modal,
@@ -28,6 +29,7 @@ export function CustomersPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [showForm, setShowForm] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [name, setName] = useState("");
@@ -38,10 +40,11 @@ export function CustomersPage() {
   const [error, setError] = useState("");
 
   const { data, isLoading, isError, error: fetchError } = useQuery({
-    queryKey: ["customers", search],
+    placeholderData: keepPreviousData,
+    queryKey: ["customers", search, page],
     queryFn: () =>
       apiFetch<PaginatedResponse<Customer>>(
-        `/customers/${search ? `?search=${encodeURIComponent(search)}` : ""}`
+        `/customers/?search=${encodeURIComponent(search)}&page=${page}`
       ),
   });
 
@@ -349,6 +352,7 @@ export function CustomersPage() {
         <DataTable
           columns={columns}
           data={data.results}
+          footer={<ListPagination page={page} count={data.count} hasNext={Boolean(data.next)} onPage={setPage} />}
           rowKey={(c) => c.id}
           onRowClick={(c) => setSelectedCustomer(c)}
           toolbar={
@@ -357,7 +361,7 @@ export function CustomersPage() {
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                 placeholder="Search by name, mobile, GSTIN..."
                 className="ds-input pl-10"
               />

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO, StringIO
 
-from django.db.models import Count, F, Q, Sum
+from django.db.models import Case, Count, DecimalField, F, Q, Sum, When
 from django.db.models.functions import TruncDate, TruncMonth
 from openpyxl import Workbook
 from reportlab.lib import colors
@@ -102,21 +102,50 @@ def build_financial_report(start_date: date, end_date: date) -> dict:
     }
 
 
-def build_gst_report(start_date: date, end_date: date) -> dict:
+def signed_invoice_amount(field, *, item=False):
+    kind = "invoice__invoice_type" if item else "invoice_type"
+    return Case(
+        When(**{kind: InvoiceType.CREDIT_NOTE}, then=-F(field)),
+        default=F(field), output_field=DecimalField(max_digits=18, decimal_places=2),
+    )
+
+
+def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_rate=None) -> dict:
     valid_invoices = Invoice.objects.filter(
         deleted_at__isnull=True,
         invoice_date__range=[start_date, end_date],
     ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
 
+    fields = ("taxable_amount", "cgst_amount", "sgst_amount", "igst_amount", "grand_total")
+    valid_invoices = valid_invoices.annotate(**{
+        f"signed_{field}": signed_invoice_amount(field) for field in fields
+    })
     totals = valid_invoices.aggregate(
-        taxable=Sum("taxable_amount"),
-        cgst=Sum("cgst_amount"),
-        sgst=Sum("sgst_amount"),
-        igst=Sum("igst_amount"),
-        grand=Sum("grand_total"),
+        taxable=Sum("signed_taxable_amount"),
+        cgst=Sum("signed_cgst_amount"),
+        sgst=Sum("signed_sgst_amount"),
+        igst=Sum("signed_igst_amount"),
+        grand=Sum("signed_grand_total"),
     )
 
-    items_qs = InvoiceItem.objects.filter(invoice__in=valid_invoices)
+    items_qs = InvoiceItem.objects.filter(invoice__in=valid_invoices).annotate(**{
+        f"signed_{field}": signed_invoice_amount(field, item=True)
+        for field in ("quantity", "taxable_value", "cgst_amount", "sgst_amount", "igst_amount", "line_total")
+    })
+
+    if category_id is not None:
+        items_qs = items_qs.filter(Q(service_category_id=category_id) |
+            Q(service_category__isnull=True, service__category_id=category_id))
+    if gst_rate is not None:
+        items_qs = items_qs.filter(gst_rate=gst_rate)
+    filtered = category_id is not None or gst_rate is not None
+    if filtered:
+        # Filtered totals use line amounts, before invoice-level rounding.
+        totals = items_qs.aggregate(
+            taxable=Sum("signed_taxable_value"), cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"), igst=Sum("signed_igst_amount"),
+            grand=Sum("signed_line_total"),
+        )
 
     hsn_sac_summary = [
         {
@@ -130,12 +159,12 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
         }
         for r in items_qs.values("sac_code")
         .annotate(
-            qty=Sum("quantity"),
-            taxable=Sum("taxable_value"),
-            cgst=Sum("cgst_amount"),
-            sgst=Sum("sgst_amount"),
-            igst=Sum("igst_amount"),
-            total=Sum("line_total"),
+            qty=Sum("signed_quantity"),
+            taxable=Sum("signed_taxable_value"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
+            total=Sum("signed_line_total"),
         )
         .order_by("sac_code")
     ]
@@ -151,11 +180,11 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
         }
         for r in items_qs.values("gst_rate")
         .annotate(
-            taxable=Sum("taxable_value"),
-            cgst=Sum("cgst_amount"),
-            sgst=Sum("sgst_amount"),
-            igst=Sum("igst_amount"),
-            total=Sum("line_total"),
+            taxable=Sum("signed_taxable_value"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
+            total=Sum("signed_line_total"),
         )
         .order_by("gst_rate")
     ]
@@ -180,10 +209,10 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
         }
         for r in items_qs.values("service_category__name", "service__category__name")
         .annotate(
-            taxable=Sum("taxable_value"),
-            cgst=Sum("cgst_amount"),
-            sgst=Sum("sgst_amount"),
-            igst=Sum("igst_amount"),
+            taxable=Sum("signed_taxable_value"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
         )
         .order_by("-taxable")
     ]
@@ -199,11 +228,11 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
         }
         for r in valid_invoices.values("invoice_date__year", "invoice_date__month")
         .annotate(
-            taxable=Sum("taxable_amount"),
-            cgst=Sum("cgst_amount"),
-            sgst=Sum("sgst_amount"),
-            igst=Sum("igst_amount"),
-            grand=Sum("grand_total"),
+            taxable=Sum("signed_taxable_amount"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
+            grand=Sum("signed_grand_total"),
         )
         .order_by("invoice_date__year", "invoice_date__month")
     ]
@@ -219,11 +248,11 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
         }
         for r in valid_invoices.values("invoice_date")
         .annotate(
-            taxable=Sum("taxable_amount"),
-            cgst=Sum("cgst_amount"),
-            sgst=Sum("sgst_amount"),
-            igst=Sum("igst_amount"),
-            grand=Sum("grand_total"),
+            taxable=Sum("signed_taxable_amount"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
+            grand=Sum("signed_grand_total"),
         )
         .order_by("invoice_date")
     ]
@@ -236,15 +265,48 @@ def build_gst_report(start_date: date, end_date: date) -> dict:
             "invoice_date": str(inv.invoice_date),
             "customer_name": inv.customer.name,
             "customer_gstin": inv.customer.gstin or "",
-            "taxable_amount": str(inv.taxable_amount),
-            "cgst_amount": str(inv.cgst_amount),
-            "sgst_amount": str(inv.sgst_amount),
-            "igst_amount": str(inv.igst_amount),
-            "grand_total": str(inv.grand_total),
+            "taxable_amount": str(-inv.taxable_amount if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.taxable_amount),
+            "cgst_amount": str(-inv.cgst_amount if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.cgst_amount),
+            "sgst_amount": str(-inv.sgst_amount if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.sgst_amount),
+            "igst_amount": str(-inv.igst_amount if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.igst_amount),
+            "grand_total": str(-inv.grand_total if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.grand_total),
             "status": inv.status,
         }
         for inv in valid_invoices.select_related("customer").order_by("-invoice_date", "-id")[:100]
     ]
+
+    if filtered:
+        date_wise_tax_report = [
+            {"date": str(r["invoice__invoice_date"]), "taxable_sales": str(r["taxable"]),
+             "cgst": str(r["cgst"]), "sgst": str(r["sgst"]), "igst": str(r["igst"]),
+             "grand_total": str(r["grand"])}
+            for r in items_qs.values("invoice__invoice_date").annotate(
+                taxable=Sum("signed_taxable_value"), cgst=Sum("signed_cgst_amount"),
+                sgst=Sum("signed_sgst_amount"), igst=Sum("signed_igst_amount"),
+                grand=Sum("signed_line_total")).order_by("invoice__invoice_date")
+        ]
+        monthly_gst_summary = [
+            {"month": f"{r['invoice__invoice_date__year']:04d}-{r['invoice__invoice_date__month']:02d}",
+             "taxable_sales": str(r["taxable"]), "cgst": str(r["cgst"]), "sgst": str(r["sgst"]),
+             "igst": str(r["igst"]), "grand_total": str(r["grand"])}
+            for r in items_qs.values("invoice__invoice_date__year", "invoice__invoice_date__month").annotate(
+                taxable=Sum("signed_taxable_value"), cgst=Sum("signed_cgst_amount"),
+                sgst=Sum("signed_sgst_amount"), igst=Sum("signed_igst_amount"),
+                grand=Sum("signed_line_total")).order_by("invoice__invoice_date__year", "invoice__invoice_date__month")
+        ]
+        invoice_wise_breakdown = [
+            {"id": r["invoice_id"], "invoice_number": r["invoice__invoice_number"],
+             "invoice_type": r["invoice__invoice_type"], "invoice_date": str(r["invoice__invoice_date"]),
+             "customer_name": r["invoice__customer__name"], "customer_gstin": r["invoice__customer__gstin"],
+             "taxable_amount": str(r["taxable"]), "cgst_amount": str(r["cgst"]),
+             "sgst_amount": str(r["sgst"]), "igst_amount": str(r["igst"]), "grand_total": str(r["grand"]),
+             "status": r["invoice__status"]}
+            for r in items_qs.values("invoice_id", "invoice__invoice_number", "invoice__invoice_type",
+                "invoice__invoice_date", "invoice__customer__name", "invoice__customer__gstin", "invoice__status")
+            .annotate(taxable=Sum("signed_taxable_value"), cgst=Sum("signed_cgst_amount"),
+                sgst=Sum("signed_sgst_amount"), igst=Sum("signed_igst_amount"), grand=Sum("signed_line_total"))
+            .order_by("-invoice__invoice_date", "-invoice_id")[:100]
+        ]
 
     return {
         "period": {"start_date": str(start_date), "end_date": str(end_date)},

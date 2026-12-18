@@ -18,6 +18,8 @@ class GSTConfigurationSerializer(serializers.ModelSerializer):
             "sac_code",
             "supply_classification",
             "place_of_supply_rule",
+            "rate_group",
+            "requires_supply_confirmation",
             "description",
             "is_active",
             "created_at",
@@ -91,7 +93,8 @@ class GSTRuleVersionSerializer(serializers.ModelSerializer):
 
 
 class GSTApproveSerializer(serializers.Serializer):
-    verified_by_ca = serializers.BooleanField(default=True)
+    verified_by_ca = serializers.BooleanField(default=False)
+    legal_reference = serializers.CharField(max_length=255, required=False, allow_blank=True)
 
 
 class GSTPreviewLineSerializer(serializers.Serializer):
@@ -102,6 +105,7 @@ class GSTPreviewLineSerializer(serializers.Serializer):
     unit_price = serializers.DecimalField(max_digits=12, decimal_places=2)
     discount_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     gst_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+    is_tax_overridden = serializers.BooleanField(default=False)
     is_tax_inclusive = serializers.BooleanField(default=False)
     customer_state_code = serializers.CharField(max_length=2, default="27")
     customer_gstin = serializers.CharField(max_length=15, required=False, allow_blank=True, default="")

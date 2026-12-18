@@ -42,7 +42,7 @@ import {
 } from "../components/ui";
 import { StatusBadge } from "../components/StatusBadge";
 
-const CHART_COLORS = ["#F26841", "#10B981", "#FBE3DA", "#6B7280", "#111827"];
+const CHART_COLORS = ["#17634F", "#789E53", "#DDEBDD", "#6B7280", "#111827"];
 
 const TOOLTIP_STYLE = {
   backgroundColor: "#FFFFFF",
@@ -135,6 +135,7 @@ export function DashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeader
+        featured
         title="Business Dashboard"
         subtitle="Live financial, GST billing, and operations overview for Eknath Agro Tourism."
         actions={
@@ -143,7 +144,7 @@ export function DashboardPage() {
               value={range}
               onChange={(e) => setRange(e.target.value)}
               aria-label="Date range"
-              className="h-10 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-sm text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
+              className="hero-select h-10 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-sm text-[var(--text-primary)] focus:border-[var(--accent-primary)] focus:outline-none"
             >
               <option value="today">Today</option>
               <option value="yesterday">Yesterday</option>
@@ -173,14 +174,14 @@ export function DashboardPage() {
             )}
 
             <Link to="/bookings/new">
-              <SecondaryButton>
+              <SecondaryButton className="hero-action-secondary">
                 <CalendarCheck className="h-4 w-4" />
                 New Booking
               </SecondaryButton>
             </Link>
 
             <Link to="/invoices/new">
-              <PrimaryButton>
+              <PrimaryButton className="hero-action-primary">
                 <Plus className="h-4 w-4" />
                 Quick Bill
               </PrimaryButton>
@@ -201,7 +202,7 @@ export function DashboardPage() {
       {data && (
         <>
           {/* 6 Summary KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <DashboardCard
               label="Total Revenue"
               value={`₹${data.kpis.period_invoiced_revenue}`}
@@ -283,9 +284,9 @@ export function DashboardPage() {
                       <Area
                         type="monotone"
                         dataKey="revenue"
-                        stroke="#F26841"
+                        stroke="#17634F"
                         strokeWidth={2.5}
-                        fill="#FBE3DA"
+                        fill="#DDEBDD"
                         fillOpacity={0.7}
                       />
                     </AreaChart>
@@ -326,7 +327,7 @@ export function DashboardPage() {
                         tickLine={false}
                       />
                       <Tooltip contentStyle={TOOLTIP_STYLE} />
-                      <Bar dataKey="count" fill="#F26841" radius={[10, 10, 0, 0]} />
+                      <Bar dataKey="count" fill="#17634F" radius={[10, 10, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
@@ -409,7 +410,7 @@ export function DashboardPage() {
                         tickLine={false}
                       />
                       <Tooltip contentStyle={TOOLTIP_STYLE} />
-                      <Bar dataKey="total" fill="#10B981" radius={[10, 10, 0, 0]} />
+                      <Bar dataKey="total" fill="#789E53" radius={[10, 10, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>

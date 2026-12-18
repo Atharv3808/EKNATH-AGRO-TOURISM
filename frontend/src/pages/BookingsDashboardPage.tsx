@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { AlertCircle, Calendar, FilePlus2, Home, Plus, Search, Users } from "lucide-react";
 import {
@@ -12,6 +12,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import {
   DashboardCard,
   DataTable,
+  ListPagination,
   EmptyState,
   LoadingSkeleton,
   PageHeader,
@@ -43,6 +44,7 @@ function formatDuration(startIso: string, endIso: string): string {
 export function BookingsDashboardPage() {
   const navigate = useNavigate();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -66,7 +68,7 @@ export function BookingsDashboardPage() {
     return map;
   }, [categoriesData]);
 
-  const queryParams = new URLSearchParams();
+  const queryParams = new URLSearchParams({ page: String(page) });
   if (search) queryParams.set("search", search);
   if (statusFilter) queryParams.set("status", statusFilter);
   if (dateFrom) queryParams.set("date_from", dateFrom);
@@ -78,7 +80,8 @@ export function BookingsDashboardPage() {
     isError,
     error,
   } = useQuery({
-    queryKey: ["bookings", search, statusFilter, dateFrom, dateTo],
+    placeholderData: keepPreviousData,
+    queryKey: ["bookings", search, statusFilter, dateFrom, dateTo, page],
     queryFn: () => apiFetch<PaginatedResponse<Booking>>(`/bookings/?${queryParams.toString()}`),
   });
 
@@ -287,6 +290,7 @@ export function BookingsDashboardPage() {
         <DataTable
           columns={columns}
           data={bookingsData.results}
+          footer={<ListPagination page={page} count={bookingsData.count} hasNext={Boolean(bookingsData.next)} onPage={setPage} />}
           rowKey={(b) => b.id}
           toolbar={
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
@@ -295,14 +299,14 @@ export function BookingsDashboardPage() {
                 <input
                   type="text"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                   placeholder="Search ref, customer, mobile..."
                   className="ds-input pl-10"
                 />
               </div>
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
                 className="ds-input"
               >
                 <option value="">All Statuses</option>
@@ -317,14 +321,14 @@ export function BookingsDashboardPage() {
               <input
                 type="date"
                 value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
+                onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
                 className="ds-input"
                 aria-label="From date"
               />
               <input
                 type="date"
                 value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
+                onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
                 className="ds-input"
                 aria-label="To date"
               />

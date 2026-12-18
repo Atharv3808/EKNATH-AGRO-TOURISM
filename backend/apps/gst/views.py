@@ -9,6 +9,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import RoleCode
 from apps.accounts.permissions import IsAdminOrAbove, IsStaffOrAbove, ReadAllStaffWriteAdminOrAbove
 from apps.catalog.models import ServiceCategory
 from apps.catalog.serializers import ServiceCategorySerializer
@@ -91,20 +92,22 @@ class GSTRuleVersionViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="approve", permission_classes=[IsAdminOrAbove])
     def approve(self, request, pk=None):
         rule = self.get_object()
-        if rule.approval_status not in (RuleApprovalStatus.DRAFT, RuleApprovalStatus.PENDING_APPROVAL):
+        legacy_unverified = rule.approval_status == RuleApprovalStatus.APPROVED and not rule.verified_by_ca
+        if rule.approval_status not in (RuleApprovalStatus.DRAFT, RuleApprovalStatus.PENDING_APPROVAL) and not legacy_unverified:
             raise ValidationError(f"Rule in '{rule.approval_status}' status cannot be approved.")
 
         serializer = GSTApproveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        if not serializer.validated_data["verified_by_ca"]:
-            raise ValidationError("verified_by_ca must be true before activating a GST rule.")
-
-        rule.verified_by_ca = True
+        reference = serializer.validated_data.get("legal_reference") or rule.legal_reference
+        if not reference.strip():
+            raise ValidationError("Record the reviewed notification or legal reference before approval.")
+        rule.legal_reference = reference.strip()
+        rule.verified_by_ca = serializer.validated_data["verified_by_ca"]
         rule.approval_status = RuleApprovalStatus.APPROVED
         rule.approved_by = request.user
         rule.approved_at = timezone.now()
         rule.save(
-            update_fields=["verified_by_ca", "approval_status", "approved_by", "approved_at", "updated_at"]
+            update_fields=["verified_by_ca", "legal_reference", "approval_status", "approved_by", "approved_at", "updated_at"]
         )
         log_audit_event(
             user=request.user,
@@ -235,11 +238,13 @@ class GSTCalculateBatchView(APIView):
                 unit_price=item["unit_price"],
                 as_of_date=inv_date,
             )
+            if item.get("is_tax_overridden") and not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
+                raise ValidationError("Only a manager or administrator can preview a tax override.")
             res = calculate_line_gst(
                 quantity=item["quantity"],
                 unit_price=item["unit_price"],
                 discount_amount=item["discount_amount"],
-                gst_rate=item.get("gst_rate"),
+                gst_rate=item.get("gst_rate") if rule is None or item.get("is_tax_overridden") else None,
                 is_tax_inclusive=item["is_tax_inclusive"],
                 business_state_code=biz_state_code,
                 customer_state_code=payload["customer_state_code"],
@@ -273,6 +278,7 @@ class GSTCalculateBatchView(APIView):
                     "itc_eligible": res.itc_eligible,
                     "itc_warning_message": res.itc_warning_message,
                     "rule_version_id": res.rule_version_id,
+                    "gst_rule_missing": rule is None and not item.get("is_tax_overridden"),
                     "sac_code": res.sac_code,
                 }
             )

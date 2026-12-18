@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from django.utils import timezone
+from apps.gst.engine import find_applicable_approved_rule
 
 from apps.gst.models import GSTRuleVersion, RuleApprovalStatus
 
@@ -96,6 +98,7 @@ class ServiceCategoryImageUploadSerializer(serializers.Serializer):
 
 
 class ServiceSerializer(serializers.ModelSerializer):
+    gst_summary = serializers.SerializerMethodField()
     category_name = serializers.CharField(source="category.name", read_only=True)
 
     class Meta:
@@ -114,12 +117,28 @@ class ServiceSerializer(serializers.ModelSerializer):
             "special_event_price",
             "sac_code",
             "default_gst_rate",
+            "gst_summary",
             "itc_eligible",
             "is_active",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_gst_summary(self, obj):
+        rule = find_applicable_approved_rule(
+            service_category_id=obj.category_id, sac_code=obj.sac_code,
+            unit_price=obj.base_price, as_of_date=timezone.localdate(),
+        )
+        if not rule:
+            return None
+        return {
+            "rule_version_id": rule.id, "configuration_id": rule.configuration_id,
+            "gst_rate": str(rule.gst_rate), "cgst_rate": str(rule.cgst_rate),
+            "sgst_rate": str(rule.sgst_rate), "igst_rate": str(rule.igst_rate),
+            "sac_code": rule.configuration.sac_code, "itc_eligible": rule.itc_eligible,
+            "requires_supply_confirmation": rule.configuration.requires_supply_confirmation,
+        }
 
 
 class ResourceSerializer(serializers.ModelSerializer):

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, FileDown, FilePlus2, Plus, Search } from "lucide-react";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../lib/api";
 import {
   DataTable,
+  ListPagination,
   EmptyState,
   LoadingSkeleton,
   PageHeader,
@@ -24,6 +25,8 @@ import { StatusBadge } from "../components/StatusBadge";
 export function InvoicesPage() {
   const [tab, setTab] = useState<"pending" | "invoices" | "outstanding">("pending");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pendingPage, setPendingPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState("");
 
   // Pending bills filters
@@ -37,12 +40,14 @@ export function InvoicesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ page: String(page) });
+  if (tab === "outstanding") params.set("outstanding", "true");
   if (search) params.set("search", search);
   if (statusFilter) params.set("status", statusFilter);
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ["invoices", search, statusFilter, tab],
+    placeholderData: keepPreviousData,
+    queryKey: ["invoices", search, statusFilter, tab, page],
     queryFn: () => apiFetch<PaginatedResponse<Invoice>>(`/invoices/?${params.toString()}`),
     enabled: tab === "invoices" || tab === "outstanding",
   });
@@ -61,6 +66,7 @@ export function InvoicesPage() {
     isError: pendingIsError,
     error: pendingError,
   } = useQuery({
+    placeholderData: keepPreviousData,
     queryKey: [
       "pending-bills",
       pendingSearch,
@@ -359,7 +365,7 @@ export function InvoicesPage() {
       <div className="inline-flex flex-wrap rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 gap-1">
         <button
           type="button"
-          onClick={() => setTab("pending")}
+          onClick={() => { setPendingPage(1); setTab("pending"); }}
           className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-[var(--radius-pill)] transition ${
             tab === "pending"
               ? "bg-[var(--accent-primary)] text-white"
@@ -371,6 +377,7 @@ export function InvoicesPage() {
         <button
           type="button"
           onClick={() => {
+            setPage(1);
             setTab("invoices");
             setStatusFilter("");
           }}
@@ -385,6 +392,7 @@ export function InvoicesPage() {
         <button
           type="button"
           onClick={() => {
+            setPage(1);
             setTab("invoices");
             setStatusFilter("PARTIALLY_PAID");
           }}
@@ -399,6 +407,7 @@ export function InvoicesPage() {
         <button
           type="button"
           onClick={() => {
+            setPage(1);
             setTab("invoices");
             setStatusFilter("PAID");
           }}
@@ -413,6 +422,7 @@ export function InvoicesPage() {
         <button
           type="button"
           onClick={() => {
+            setPage(1);
             setTab("outstanding");
             setStatusFilter("");
           }}
@@ -437,7 +447,8 @@ export function InvoicesPage() {
           {pendingData && (
             <DataTable
               columns={pendingColumns}
-              data={pendingData.results}
+              data={pendingData.results.slice((pendingPage - 1) * 25, pendingPage * 25)}
+              footer={<ListPagination page={pendingPage} count={pendingData.count} hasNext={pendingPage * 25 < pendingData.count} onPage={setPendingPage} />}
               rowKey={(b) => b.id}
               toolbar={
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
@@ -446,14 +457,14 @@ export function InvoicesPage() {
                     <input
                       type="text"
                       value={pendingSearch}
-                      onChange={(e) => setPendingSearch(e.target.value)}
+                      onChange={(e) => { setPendingSearch(e.target.value); setPendingPage(1); }}
                       placeholder="Search booking ID, customer..."
                       className="ds-input pl-10"
                     />
                   </div>
                   <select
                     value={billingStatusFilter}
-                    onChange={(e) => setBillingStatusFilter(e.target.value)}
+                    onChange={(e) => { setBillingStatusFilter(e.target.value); setPendingPage(1); }}
                     className="ds-input"
                   >
                     <option value="">All Billing Status</option>
@@ -463,7 +474,7 @@ export function InvoicesPage() {
                   </select>
                   <select
                     value={paymentStatusFilter}
-                    onChange={(e) => setPaymentStatusFilter(e.target.value)}
+                    onChange={(e) => { setPaymentStatusFilter(e.target.value); setPendingPage(1); }}
                     className="ds-input"
                   >
                     <option value="">All Payment Status</option>
@@ -473,7 +484,7 @@ export function InvoicesPage() {
                   </select>
                   <select
                     value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    onChange={(e) => { setCategoryFilter(e.target.value); setPendingPage(1); }}
                     className="ds-input"
                   >
                     <option value="">All Categories</option>
@@ -487,14 +498,14 @@ export function InvoicesPage() {
                     <input
                       type="date"
                       value={dateFrom}
-                      onChange={(e) => setDateFrom(e.target.value)}
+                      onChange={(e) => { setDateFrom(e.target.value); setPendingPage(1); }}
                       aria-label="From date"
                       className="ds-input px-2 text-xs"
                     />
                     <input
                       type="date"
                       value={dateTo}
-                      onChange={(e) => setDateTo(e.target.value)}
+                      onChange={(e) => { setDateTo(e.target.value); setPendingPage(1); }}
                       aria-label="To date"
                       className="ds-input px-2 text-xs"
                     />
@@ -532,13 +543,8 @@ export function InvoicesPage() {
           {data && (
             <DataTable
               columns={invoiceColumns}
-              data={
-                tab === "outstanding"
-                  ? data.results.filter(
-                      (inv) => inv.status !== "CANCELLED" && Number(inv.balance_due) > 0
-                    )
-                  : data.results
-              }
+              data={data.results}
+              footer={<ListPagination page={page} count={data.count} hasNext={Boolean(data.next)} onPage={setPage} />}
               rowKey={(inv) => inv.id}
               toolbar={
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -547,14 +553,14 @@ export function InvoicesPage() {
                     <input
                       type="text"
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                       placeholder="Search invoice #, draft ref, customer name or mobile..."
                       className="ds-input pl-10"
                     />
                   </div>
                   <select
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
+                    onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
                     className="ds-input"
                   >
                     <option value="">All Statuses</option>

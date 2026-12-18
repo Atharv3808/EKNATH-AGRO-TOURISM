@@ -84,6 +84,7 @@ def issue_invoice(invoice: Invoice, user) -> Invoice:
     Atomically assign a sequential FY-based invoice number using SELECT FOR UPDATE,
     lock tax rules into InvoiceTaxSnapshot, and mark invoice ISSUED.
     """
+    invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
     if invoice.status != InvoiceStatus.DRAFT:
         raise ValidationError(f"Only DRAFT invoices can be issued (current: {invoice.status}).")
     if not invoice.items.exists():

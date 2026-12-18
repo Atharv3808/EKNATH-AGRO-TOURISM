@@ -18,7 +18,9 @@ from apps.gst.models import GSTConfiguration, GSTRuleVersion, RuleApprovalStatus
 @pytest.mark.django_db
 def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     call_command("seed_defaults")
-    call_command("seed_gst_categories", "--approve")
+    call_command("seed_gst_categories")
+    # Test fixtures explicitly simulate reviewed rules; production seeding never approves them.
+    GSTRuleVersion.objects.update(approval_status=RuleApprovalStatus.APPROVED, verified_by_ca=True)
     call_command("seed_catalog")
 
     admin_role, _ = Role.objects.get_or_create(code=RoleCode.ADMIN, defaults={"name": "Admin"})

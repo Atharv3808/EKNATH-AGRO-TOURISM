@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CalendarCheck, Keyboard, Plus, Trash2 } from "lucide-react";
+import { BookingBilling, BookingPicker } from "../components/BookingBilling";
 import { ServiceCategoryCardGrid } from "../components/ServiceCategoryCardGrid";
 import { InvoiceSummary } from "../components/InvoiceSummary";
 import { FormSection, PageHeader, PrimaryButton, SecondaryButton } from "../components/ui";
@@ -28,6 +29,7 @@ interface BackendCalcResponse {
     itc_eligible: boolean;
     itc_warning_message: string;
     sac_code: string;
+    gst_rule_missing?: boolean;
   }[];
   summary: {
     taxable_amount: string;
@@ -44,9 +46,16 @@ interface WorkspaceItem extends InvoiceItem {
   item_code?: string;
   is_tax_overridden?: boolean;
   tax_override_reason?: string;
+  supply_confirmation_reason?: string;
 }
 
 export function BillingWorkspacePage() {
+  const [params] = useSearchParams();
+  const bookingId = params.get("booking");
+  return bookingId ? <BookingBilling key={bookingId} bookingId={bookingId} /> : <StandaloneBillingWorkspace />;
+}
+
+function StandaloneBillingWorkspace() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const bookingIdParam = searchParams.get("booking");
@@ -160,7 +169,7 @@ export function BillingWorkspacePage() {
           method: "POST",
           body: JSON.stringify({
             customer_state_code: selectedCustomer?.state_code || "27",
-            customer_gstin: useNewCustomer ? newCustomerGstin : "",
+            customer_gstin: useNewCustomer ? newCustomerGstin : selectedCustomer?.gstin || "",
             explicit_place_of_supply: placeOfSupplyCode || undefined,
             invoice_date: invoiceDate,
             items: items.map((it) => ({
@@ -170,7 +179,8 @@ export function BillingWorkspacePage() {
               unit_price: it.unit_price || "0.00",
               discount_amount: it.discount_amount || "0.00",
               is_tax_inclusive: Boolean(it.is_tax_inclusive),
-              ...(it.is_tax_overridden || Number(it.gst_rate) > 0 ? { gst_rate: it.gst_rate } : {}),
+              is_tax_overridden: Boolean(it.is_tax_overridden),
+              ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
             })),
           }),
         });
@@ -414,7 +424,8 @@ export function BillingWorkspacePage() {
           is_tax_inclusive: it.is_tax_inclusive,
           is_tax_overridden: Boolean(it.is_tax_overridden),
           tax_override_reason: it.tax_override_reason || "",
-          ...(it.is_tax_overridden || Number(it.gst_rate) > 0 ? { gst_rate: it.gst_rate } : {}),
+          supply_confirmation_reason: it.supply_confirmation_reason || "",
+          ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
         })),
       };
 
@@ -479,6 +490,8 @@ export function BillingWorkspacePage() {
           </div>
         }
       />
+
+      <BookingPicker />
 
       {linkedBooking && (
         <div className="ds-card border-[var(--accent-primary)]/40 bg-[var(--accent-soft)]/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -864,7 +877,14 @@ export function BillingWorkspacePage() {
                         </label>
                       </div>
                     </div>
+                    {lineCalc?.gst_rule_missing && <p role="alert" className="text-sm text-amber-700">No approved GST rule applies. Select a configured service or ask an administrator to review the GST master before billing.</p>}
 
+                    <label className="field-label">
+                      Supply classification reason (conditional packages only)
+                      <input className="ds-input" maxLength={255} value={it.supply_confirmation_reason || ""}
+                        onChange={e => updateRow(idx, { supply_confirmation_reason: e.target.value })}
+                        placeholder="Manager’s reviewed classification and basis" />
+                    </label>
                     {it.is_tax_overridden && (
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
                         <input

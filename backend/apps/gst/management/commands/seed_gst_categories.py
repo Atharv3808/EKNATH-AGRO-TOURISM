@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from apps.catalog.models import ServiceCategory
@@ -123,15 +123,15 @@ PROPOSED_CATEGORIES = [
         "code": "HALL_CATERING_PKG",
         "name": "Hall + Catering Package",
         "sac_code": "996337",
-        "gst_rate": Decimal("18.00"),
-        "cgst_rate": Decimal("9.00"),
-        "sgst_rate": Decimal("9.00"),
-        "igst_rate": Decimal("18.00"),
+        "gst_rate": Decimal("5.00"),
+        "cgst_rate": Decimal("2.50"),
+        "sgst_rate": Decimal("2.50"),
+        "igst_rate": Decimal("5.00"),
         "min_rate": None,
         "max_rate": None,
-        "itc_eligible": True,
+        "itc_eligible": False,
         "pos_rule": PlaceOfSupplyRule.IMMOVABLE_OR_PERFORMANCE,
-        "classification": SupplyClassification.MIXED,
+        "classification": SupplyClassification.COMPOSITE,
         "conditions": "Conditional: Evaluate Composite vs Mixed supply under Sec 8 CGST Act before approving.",
     },
     {
@@ -225,6 +225,8 @@ class Command(BaseCommand):
     @transaction.atomic
     def handle(self, *args, **options):
         approve = bool(options.get("approve"))
+        if approve:
+            raise CommandError("Bulk approval is disabled. Review and approve each rule through the GST API after CA verification.")
         created_count = 0
         for idx, item in enumerate(PROPOSED_CATEGORIES, start=1):
             cat, _ = ServiceCategory.objects.get_or_create(
@@ -240,6 +242,8 @@ class Command(BaseCommand):
                     "supply_classification": item["classification"],
                     "place_of_supply_rule": item["pos_rule"],
                     "description": item["conditions"],
+                    "rate_group": "ACCOMMODATION" if item["code"] in ("COTTAGE_UPTO_7500", "COTTAGE_ABOVE_7500", "TENT_ACCOM") else "",
+                    "requires_supply_confirmation": item["code"] == "HALL_CATERING_PKG",
                 },
             )
             if not cfg.rule_versions.exists():

@@ -15,6 +15,25 @@ User = get_user_model()
 
 
 @pytest.mark.django_db
+def test_approved_rule_is_used_without_ca_metadata():
+    role, _ = Role.objects.get_or_create(code=RoleCode.ADMIN, defaults={"name": "Admin"})
+    admin = User.objects.create_user(email="legacy@eknath.in", username="legacy", password="Password123!", role=role)
+    cfg = GSTConfiguration.objects.create(code="LEGACY", name="Legacy", sac_code="996311")
+    rule = GSTRuleVersion.objects.create(configuration=cfg, version_number=1, gst_rate=Decimal("5"),
+        effective_from=date(2026, 4, 1), approval_status=RuleApprovalStatus.APPROVED, verified_by_ca=False)
+    assert find_applicable_approved_rule(configuration=cfg, as_of_date=date(2026, 12, 18)) is not None
+    client = APIClient()
+    client.force_authenticate(user=admin)
+    url = reverse("gst-rule-version-approve", args=[rule.id])
+    assert client.post(url, {"verified_by_ca": True}, format="json").status_code == 400
+    assert client.post(url, {"verified_by_ca": False, "legal_reference": "Reviewed reference"}, format="json").status_code == 200
+    rule.refresh_from_db()
+    assert not rule.verified_by_ca
+    assert client.post(url, {"verified_by_ca": True, "legal_reference": "Reviewed reference"}, format="json").status_code == 200
+    assert find_applicable_approved_rule(configuration=cfg, as_of_date=date(2026, 12, 18)) is not None
+
+
+@pytest.mark.django_db
 def test_gst_calculation_variants_and_place_of_supply():
     # Intra-state 5% (CGST 2.5% + SGST 2.5%)
     intra = calculate_line_gst(
@@ -126,7 +145,7 @@ def test_gst_rule_approval_workflow_and_thresholds():
     # Admin submits and approves with verified_by_ca=True
     client.force_authenticate(user=admin)
     assert client.post(reverse("gst-rule-version-submit-for-approval", args=[rule_id])).status_code == status.HTTP_200_OK
-    app_res = client.post(reverse("gst-rule-version-approve", args=[rule_id]), {"verified_by_ca": True}, format="json")
+    app_res = client.post(reverse("gst-rule-version-approve", args=[rule_id]), {"verified_by_ca": True, "legal_reference": "Test notification reference"}, format="json")
     assert app_res.status_code == status.HTTP_200_OK
     assert app_res.data["approval_status"] == RuleApprovalStatus.APPROVED
 

@@ -346,9 +346,9 @@ def generate_invoice_pdf_bytes(invoice: Invoice) -> bytes:
     style_th_r = ParagraphStyle("THR", parent=style_th, alignment=TA_RIGHT)
 
     if cfg.get("use_bilingual_table_headers", True):
-        headers = ["अ.क्र.", "सेवेचा तपशील", "प्रमाण", "दर ₹", "रक्कम ₹"]
+        headers = ["अ.क्र.", "सेवेचा तपशील", "प्रमाण", "दर ₹", "करासह रक्कम ₹"]
     else:
-        headers = ["Sr. No.", "Description", "Qty", "Rate (₹)", "Amount (₹)"]
+        headers = ["Sr. No.", "Description", "Qty", "Rate (₹)", "Incl. GST (₹)"]
 
     rows = [
         [
@@ -365,6 +365,11 @@ def generate_invoice_pdf_bytes(invoice: Invoice) -> bytes:
         if cfg.get("show_sac_code", True) and item.sac_code:
             meta_bits.append(f"SAC: {escape(item.sac_code)}")
         meta_bits.append(f"GST: {item.gst_rate}%")
+        if item.igst_amount:
+            meta_bits.append(f"IGST: Rs {_format_inr(item.igst_amount)}")
+        else:
+            meta_bits.append(f"CGST: Rs {_format_inr(item.cgst_amount)}")
+            meta_bits.append(f"SGST: Rs {_format_inr(item.sgst_amount)}")
         desc_html = f"<b>{escape(item.description)}</b><br/><font size='7.2' color='#6B7280'>{' • '.join(meta_bits)}</font>"
         rows.append(
             [
@@ -372,7 +377,7 @@ def generate_invoice_pdf_bytes(invoice: Invoice) -> bytes:
                 Paragraph(desc_html, style_body),
                 Paragraph(f"{item.quantity}", style_body_right),
                 Paragraph(f"₹{_format_inr(item.unit_price)}", style_body_right),
-                Paragraph(f"₹{_format_inr(item.taxable_value)}", style_body_right),
+                Paragraph(f"₹{_format_inr(item.line_total)}", style_body_right),
             ]
         )
 

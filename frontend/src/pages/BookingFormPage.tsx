@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
+import { PageHeader } from "../components/ui";
 import {
   apiFetch,
   type Booking,
@@ -73,6 +74,25 @@ export function BookingFormPage() {
     enabled: Boolean(startDatetime && endDatetime && endDatetime > startDatetime),
   });
 
+  const [previewItems, setPreviewItems] = useState<BookingItem[]>([]);
+  useEffect(() => {
+    const timer = setTimeout(() => setPreviewItems(items), 300);
+    return () => clearTimeout(timer);
+  }, [items]);
+  const categoryFor = (item: BookingItem) =>
+    availability?.resources.find(r => r.id === item.resource)?.service_category ||
+    services?.results.find(s => s.id === item.service)?.category || item.service_category || null;
+  const { data: taxPreview } = useQuery({
+    queryKey: ["booking-form-tax", previewItems, availability, services],
+    enabled: previewItems.length > 0 && Boolean(availability || services),
+    queryFn: () => apiFetch<{ lines: { cgst_amount: string; sgst_amount: string; igst_amount: string; line_total: string; gst_rate: string; gst_rule_missing: boolean }[] }>("/gst/calculate/", {
+      method: "POST", body: JSON.stringify({ items: previewItems.map(item => ({
+        service_category: categoryFor(item), quantity: item.quantity || "1", unit_price: item.unit_price || "0",
+        discount_amount: item.discount_amount || "0", sac_code: "",
+      })) }),
+    }),
+  });
+
   useEffect(() => {
     if (existingBooking) {
       setCustomerId(String(existingBooking.customer));
@@ -123,9 +143,11 @@ export function BookingFormPage() {
           description: it.description,
           quantity: it.quantity,
           unit_price: it.unit_price,
+          discount_amount: it.discount_amount || "0.00",
         })),
       };
 
+      if (isEdit && existingBooking?.linked_invoices?.some(i => i.status !== "CANCELLED")) delete payload.items;
       if (!isEdit) {
         if (useNewCustomer) {
           payload.new_customer = { name: newCustomerName, mobile: newCustomerMobile };
@@ -157,9 +179,8 @@ export function BookingFormPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
-        {isEdit ? `Edit Booking ${existingBooking?.booking_reference || ""}` : "Create New Booking"}
-      </h1>
+      <PageHeader title={isEdit ? `Edit Booking ${existingBooking?.booking_reference || ""}` : "Create New Booking"}
+        subtitle="Enter guest details, select services and review the reservation before saving." />
 
       {error && (
         <div className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
@@ -167,7 +188,8 @@ export function BookingFormPage() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="ds-card p-6 space-y-6">
+      <form onSubmit={handleSubmit} className="ds-card p-4 sm:p-7 space-y-7">
+        <div className="section-heading"><span>01</span><div><h2>Guest &amp; reservation</h2><p>Choose the guest and booking dates.</p></div></div>
         {!isEdit && (
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -287,9 +309,9 @@ export function BookingFormPage() {
           </div>
         </div>
 
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Resources &amp; Services</h2>
+        <div className="space-y-4 border-t border-[var(--border-subtle)] pt-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="section-heading"><span>02</span><div><h2>Resources &amp; services</h2><p>Add accommodation, food or other services.</p></div></div>
             <button
               type="button"
               onClick={addItem}
@@ -299,7 +321,14 @@ export function BookingFormPage() {
             </button>
           </div>
           {items.map((item, idx) => (
-            <div key={idx} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-[var(--bg-canvas)]/60 p-3.5 rounded-2xl border border-[var(--border-subtle)]">
+            <div key={idx} className="booking-line-card">
+              <div className="flex items-center justify-between mb-3">
+                <strong className="text-sm">Item {idx + 1}</strong>
+                <button type="button" aria-label={`Remove item ${idx + 1}`} onClick={() => removeItem(idx)}
+                  disabled={items.length === 1} className="text-red-700 disabled:opacity-30"><Trash2 size={17} /></button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+              <label className="field-label">Resource
               <select
                 value={item.resource || ""}
                 onChange={(e) => {
@@ -307,11 +336,12 @@ export function BookingFormPage() {
                   const res = availability?.resources.find((r) => r.id === resId);
                   updateItem(idx, {
                     resource: resId,
+                    service: res?.service || null,
                     description: res ? res.name : item.description,
                     unit_price: res ? res.base_rate : item.unit_price,
                   });
                 }}
-                className="md:col-span-3 rounded border border-slate-300 px-2 py-1.5 text-xs"
+                className="ds-input"
               >
                 <option value="">-- Resource (Optional) --</option>
                 {availability?.resources.map((r) => (
@@ -319,9 +349,11 @@ export function BookingFormPage() {
                     {r.name} ({r.resource_type}) {r.is_available ? "✓" : `✗ ${r.conflict_reason}`}
                   </option>
                 ))}
-              </select>
+              </select></label>
+              <label className="field-label">Service
               <select
                 value={item.service || ""}
+                disabled={Boolean(availability?.resources.find(r => r.id === item.resource)?.service)}
                 onChange={(e) => {
                   const svcId = e.target.value ? Number(e.target.value) : null;
                   const svc = services?.results.find((s) => s.id === svcId);
@@ -331,7 +363,7 @@ export function BookingFormPage() {
                     unit_price: svc ? svc.base_price : item.unit_price,
                   });
                 }}
-                className="md:col-span-3 rounded border border-slate-300 px-2 py-1.5 text-xs"
+                className="ds-input"
               >
                 <option value="">-- Service (Optional) --</option>
                 {services?.results.map((s) => (
@@ -339,15 +371,17 @@ export function BookingFormPage() {
                     {s.name} (₹{s.base_price})
                   </option>
                 ))}
-              </select>
+              </select></label>
+              <label className="field-label">Description
               <input
                 type="text"
                 required
                 placeholder="Description"
                 value={item.description}
                 onChange={(e) => updateItem(idx, { description: e.target.value })}
-                className="md:col-span-3 rounded border border-slate-300 px-2 py-1.5 text-xs"
-              />
+                className="ds-input"
+              /></label>
+              <label className="field-label">Quantity
               <input
                 type="number"
                 step="0.01"
@@ -355,8 +389,9 @@ export function BookingFormPage() {
                 required
                 value={item.quantity}
                 onChange={(e) => updateItem(idx, { quantity: e.target.value })}
-                className="md:col-span-1 rounded border border-slate-300 px-2 py-1.5 text-xs"
-              />
+                className="ds-input"
+              /></label>
+              <label className="field-label">Unit price before GST (₹)
               <input
                 type="number"
                 step="0.01"
@@ -364,20 +399,24 @@ export function BookingFormPage() {
                 required
                 value={item.unit_price}
                 onChange={(e) => updateItem(idx, { unit_price: e.target.value })}
-                className="md:col-span-1 rounded border border-slate-300 px-2 py-1.5 text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => removeItem(idx)}
-                disabled={items.length === 1}
-                className="md:col-span-1 text-red-600 hover:text-red-800 disabled:opacity-30 flex justify-center"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
+                className="ds-input"
+              /></label>
+              <label className="field-label">Line discount (₹)
+              <input type="number" min="0" step="0.01" aria-label="Line discount" placeholder="Discount"
+                value={item.discount_amount || "0.00"} onChange={e => updateItem(idx, { discount_amount: e.target.value })}
+                className="ds-input" /></label>
+              </div>
+              {taxPreview?.lines[idx] && <div className="mt-3 text-sm text-[var(--text-secondary)]">
+                {taxPreview.lines[idx].gst_rule_missing ? "GST unavailable. Link a service with an approved GST rule." : <>
+                  GST {taxPreview.lines[idx].gst_rate}% · CGST ₹{taxPreview.lines[idx].cgst_amount} · SGST ₹{taxPreview.lines[idx].sgst_amount} · IGST ₹{taxPreview.lines[idx].igst_amount}
+                  <strong className="ml-2 text-[var(--text-primary)]">Total with GST ₹{taxPreview.lines[idx].line_total}</strong>
+                </>}
+              </div>}
             </div>
           ))}
         </div>
 
+        <div className="section-heading border-t border-[var(--border-subtle)] pt-6"><span>03</span><div><h2>Payment &amp; notes</h2><p>Record an advance and any special requirements.</p></div></div>
         {!isEdit && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-[var(--border-subtle)]">
             <div>
@@ -414,14 +453,14 @@ export function BookingFormPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <textarea
             rows={2}
-            placeholder="Special requirements..."
+            aria-label="Special requirements" placeholder="Special requirements..."
             value={specialRequirements}
             onChange={(e) => setSpecialRequirements(e.target.value)}
             className="ds-input"
           />
           <textarea
             rows={2}
-            placeholder="Internal staff notes..."
+            aria-label="Internal staff notes" placeholder="Internal staff notes..."
             value={internalNotes}
             onChange={(e) => setInternalNotes(e.target.value)}
             className="ds-input"

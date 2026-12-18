@@ -34,11 +34,14 @@ export interface Customer {
   city: string;
   state: string;
   state_code: string;
+  gstin?: string;
   customer_type: "INDIVIDUAL" | "BUSINESS";
 }
 
 export interface Service {
   id: number;
+  description?: string;
+  gst_summary?: { gst_rate: string; cgst_rate: string; sgst_rate: string; igst_rate: string; sac_code: string; itc_eligible: boolean; requires_supply_confirmation: boolean } | null;
   category?: number;
   name: string;
   code: string;
@@ -59,6 +62,7 @@ export interface ResourceAvailabilityItem {
   base_rate: string;
   occupancy_status: "AVAILABLE" | "OCCUPIED" | "MAINTENANCE";
   service: number | null;
+  service_category: number | null;
   is_available: boolean;
   conflict_reason: string;
 }
@@ -85,6 +89,7 @@ export interface BookingItem {
   quantity: string;
   unit_price: string;
   line_total?: string;
+  discount_amount?: string;
   start_datetime?: string;
   end_datetime?: string;
   notes?: string;

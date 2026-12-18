@@ -615,6 +615,7 @@ class ResourceAvailabilityView(APIView):
                     "base_rate": str(res.base_rate),
                     "occupancy_status": res.occupancy_status,
                     "service": res.service_id,
+                    "service_category": res.service.category_id if res.service_id else None,
                     "is_available": is_available,
                     "conflict_reason": reason,
                 }

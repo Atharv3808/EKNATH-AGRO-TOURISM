@@ -68,6 +68,13 @@ class UserManageSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
 
+    def validate(self, attrs):
+        request = self.context.get("request")
+        if self.instance and request and not request.user.has_role(RoleCode.SUPER_ADMIN):
+            if self.instance.is_superuser or self.instance.role_code == RoleCode.SUPER_ADMIN:
+                raise serializers.ValidationError("Only a Super Admin can modify a Super Admin account.")
+        return attrs
+
     def validate_role(self, value):
         request = self.context.get("request")
         if (

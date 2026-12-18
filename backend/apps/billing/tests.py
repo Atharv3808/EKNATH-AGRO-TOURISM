@@ -18,6 +18,51 @@ from apps.gst.models import GSTConfiguration, GSTRuleVersion, RuleApprovalStatus
 User = get_user_model()
 
 
+@pytest.mark.django_db
+def test_unclassified_line_requires_reviewed_gst(billing_env):
+    client = APIClient()
+    client.force_authenticate(user=billing_env["staff"])
+    response = client.post(reverse("invoice-list"), {
+        "customer": billing_env["customer"].id,
+        "items": [{"description": "Unclassified service", "quantity": "1.00", "unit_price": "4500.00"}],
+    }, format="json")
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "No approved GST rule" in str(response.data)
+
+
+@pytest.mark.django_db
+def test_resource_booking_uses_linked_service_for_gst(billing_env):
+    # Existing approved master rules may predate the optional CA metadata.
+    billing_env["rule"].verified_by_ca = False
+    billing_env["rule"].save(update_fields=["verified_by_ca"])
+    resource = Resource.objects.create(code="COT-R1", name="Cottage 1", resource_type=ResourceType.COTTAGE,
+        service=billing_env["svc"], base_rate=Decimal("4000.00"))
+    now = timezone.now()
+    booking = Booking.objects.create(booking_reference="BKG-RESOURCE-TEST", customer=billing_env["customer"],
+        status=BookingStatus.CONFIRMED, start_datetime=now, end_datetime=now + timedelta(days=1), guest_count=2)
+    item = BookingItem.objects.create(booking=booking, resource=resource, description=resource.name,
+        quantity=Decimal("1"), unit_price=resource.base_rate, start_datetime=now, end_datetime=now + timedelta(days=1))
+    client = APIClient()
+    client.force_authenticate(user=billing_env["staff"])
+    preview = client.get(reverse("invoice-booking-preview"), {"booking_id": booking.id})
+    assert preview.status_code == 200
+    assert not preview.data["items"][0]["gst_rule_missing"]
+    assert Decimal(preview.data["items"][0]["line_total"]) == Decimal("4200.00")
+    response = client.post(reverse("invoice-from-booking"), {"booking_id": booking.id, "booking_item_ids": [item.id]}, format="json")
+    assert response.status_code == status.HTTP_201_CREATED, response.data
+    assert Decimal(response.data["cgst_amount"]) == Decimal("100.00")
+    assert Decimal(response.data["sgst_amount"]) == Decimal("100.00")
+    assert Decimal(response.data["grand_total"]) == Decimal("4200.00")
+    assert response.data["items"][0]["service"] == billing_env["svc"].id
+    issued = client.post(reverse("invoice-issue", args=[response.data["id"]]))
+    assert issued.status_code == 200
+    from apps.reports.services import build_gst_report
+    invoice_date = date.fromisoformat(issued.data["invoice_date"])
+    report = build_gst_report(invoice_date, invoice_date)
+    assert Decimal(report["summary"]["cgst_total"]) == Decimal("100.00")
+    assert Decimal(report["summary"]["sgst_total"]) == Decimal("100.00")
+
+
 @pytest.fixture
 def billing_env(db):
     staff_role, _ = Role.objects.get_or_create(code=RoleCode.STAFF, defaults={"name": "Staff"})
@@ -228,7 +273,7 @@ def test_invoice_template_customization_permissions_and_snapshot_immutability(bi
                     "service": billing_env["svc"].id,
                     "description": "Accommodation Charges (निवास व्यवस्था)",
                     "quantity": "1.00",
-                    "unit_price": "4500.00",
+                    "unit_price": "4000.00",
                 }
             ],
         },
@@ -363,3 +408,66 @@ def test_booking_to_billing_workflow_advance_deduction_and_duplicate_guard(billi
         format="json",
     )
     assert canc_inv.status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_booking_preview_and_conversion_preserve_lines_and_advance(billing_env):
+    from apps.bookings.models import BookingItem
+    env = billing_env
+    now = timezone.now()
+    booking = Booking.objects.create(
+        customer=env["customer"], booking_reference="BKG-TEST-CONVERT",
+        start_datetime=now, end_datetime=now + timedelta(days=1),
+    )
+    item = BookingItem.objects.create(
+        booking=booking, service=env["svc"], description="Cottage",
+        quantity=Decimal("2"), unit_price=Decimal("4000"),
+        discount_amount=Decimal("100"), start_datetime=now, end_datetime=now + timedelta(days=1),
+    )
+    client = APIClient()
+    client.force_authenticate(user=env["staff"])
+    preview = client.get(reverse("invoice-booking-preview"), {"booking_id": booking.id})
+    assert preview.status_code == 200
+    assert preview.data["items"][0]["booking_item"] == item.id
+    response = client.post(reverse("invoice-from-booking"), {"booking_id": booking.id, "booking_item_ids": [item.id]}, format="json")
+    assert response.status_code == 201
+    assert Decimal(response.data["grand_total"]) == Decimal(preview.data["totals"]["grand_total"])
+    assert client.post(reverse("invoice-from-booking"), {"booking_id": booking.id, "booking_item_ids": [item.id]}, format="json").status_code == 400
+
+
+@pytest.mark.django_db
+def test_conditional_supply_requires_manager_reason(billing_env):
+    env = billing_env
+    env["cfg"].requires_supply_confirmation = True
+    env["cfg"].save()
+    payload = {
+        "customer": env["customer"].id,
+        "items": [{"service": env["svc"].id, "description": "Package", "quantity": "1",
+                   "unit_price": "4000", "supply_confirmation_reason": "CA reviewed composite basis"}],
+    }
+    client = APIClient()
+    client.force_authenticate(user=env["staff"])
+    assert client.post(reverse("invoice-list"), payload, format="json").status_code == 400
+    client.force_authenticate(user=env["manager"])
+    assert client.post(reverse("invoice-list"), payload, format="json").status_code == 201
+    del payload["items"][0]["supply_confirmation_reason"]
+    assert client.post(reverse("invoice-list"), payload, format="json").status_code == 400
+
+
+@pytest.mark.django_db
+def test_gst_report_deducts_credit_notes(billing_env):
+    from apps.billing.models import Invoice, InvoiceStatus, InvoiceType
+    from apps.reports.services import build_gst_report
+    day = timezone.localdate()
+    for ref, kind, amount in [("TEST-SALE", InvoiceType.TAX_INVOICE, "1000"), ("TEST-CREDIT", InvoiceType.CREDIT_NOTE, "100")]:
+        Invoice.objects.create(
+            draft_reference=ref, invoice_number=ref, invoice_type=kind,
+            financial_year=billing_env["fy"], customer=billing_env["customer"],
+            status=InvoiceStatus.ISSUED, invoice_date=day, taxable_amount=Decimal(amount),
+            cgst_amount=Decimal(amount) * Decimal(".025"), sgst_amount=Decimal(amount) * Decimal(".025"),
+            grand_total=Decimal(amount) * Decimal("1.05"),
+        )
+    summary = build_gst_report(day, day)["summary"]
+    assert Decimal(summary["taxable_sales"]) == Decimal("900")
+    assert Decimal(summary["cgst_total"]) == Decimal("22.50")
+    assert Decimal(summary["grand_total"]) == Decimal("945")

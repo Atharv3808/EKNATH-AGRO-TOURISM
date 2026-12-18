@@ -302,7 +302,7 @@ export function InvoiceTemplate({ invoice, config, compactPreview = false }: Pro
                 {cfg.use_bilingual_table_headers ? "दर ₹" : "Rate ₹"}
               </th>
               <th className={`py-2 px-2.5 text-right border ${borderClass} w-28`}>
-                {cfg.use_bilingual_table_headers ? "रक्कम ₹" : "Amount ₹"}
+                {cfg.use_bilingual_table_headers ? "करासह रक्कम ₹" : "Total incl. GST ₹"}
               </th>
             </tr>
           </thead>
@@ -318,6 +318,11 @@ export function InvoiceTemplate({ invoice, config, compactPreview = false }: Pro
                     {cfg.show_sac_code && it.sac_code ? `SAC: ${it.sac_code} • ` : ""}
                     GST: {it.gst_rate}%
                   </div>
+                  <div className="text-[11px] text-[#6B7280]">
+                    {Number(it.igst_amount || 0) > 0
+                      ? `IGST ₹${formatINR(it.igst_amount || "0")}`
+                      : `CGST ₹${formatINR(it.cgst_amount || "0")} · SGST ₹${formatINR(it.sgst_amount || "0")}`}
+                  </div>
                 </td>
                 <td className={`py-2 px-2.5 text-right border-r ${borderClass}`}>
                   {it.quantity}
@@ -326,7 +331,7 @@ export function InvoiceTemplate({ invoice, config, compactPreview = false }: Pro
                   ₹{formatINR(it.unit_price)}
                 </td>
                 <td className="py-2 px-2.5 text-right font-medium">
-                  ₹{formatINR(it.taxable_value)}
+                  ₹{formatINR(it.line_total || it.taxable_value)}
                 </td>
               </tr>
             ))}

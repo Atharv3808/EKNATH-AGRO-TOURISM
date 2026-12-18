@@ -179,6 +179,7 @@ class BookingItem(models.Model):
     description = models.CharField(max_length=255)
     quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1.00"))
     unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     line_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     start_datetime = models.DateTimeField(db_index=True)
     end_datetime = models.DateTimeField(db_index=True)
@@ -201,7 +202,7 @@ class BookingItem(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        self.line_total = (Decimal(self.quantity) * Decimal(self.unit_price)).quantize(
+        self.line_total = (Decimal(self.quantity) * Decimal(self.unit_price) - Decimal(self.discount_amount)).quantize(
             Decimal("0.01")
         )
         super().save(*args, **kwargs)

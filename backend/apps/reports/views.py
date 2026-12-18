@@ -1,5 +1,5 @@
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from django.db.models import Count, F, Sum
 from django.db.models.functions import TruncDate
 from django.http import HttpResponse
@@ -41,6 +41,8 @@ def resolve_date_range(request):
     if preset == "week":
         start = today - timedelta(days=today.weekday())
         return start, today
+    if preset == "year":
+        return today.replace(month=1, day=1), today
     if preset == "fy":
         fy = FinancialYear.objects.filter(is_active=True).first()
         if fy:
@@ -224,13 +226,28 @@ class FinancialReportView(APIView):
         return Response(build_financial_report(start_date, end_date))
 
 
+def gst_report_filters(request):
+    category = request.query_params.get("category")
+    rate = request.query_params.get("gst_rate")
+    try:
+        category_id = int(category) if category else None
+        gst_rate = Decimal(rate) if rate else None
+        if category_id is not None and category_id <= 0:
+            raise ValueError
+        if gst_rate is not None and (not gst_rate.is_finite() or not 0 <= gst_rate <= 100):
+            raise ValueError
+    except (ValueError, InvalidOperation):
+        raise ValidationError("Invalid service category or GST rate.")
+    return {"category_id": category_id, "gst_rate": gst_rate}
+
+
 class GSTReportView(APIView):
     permission_classes = [IsAccountantOrAbove]
 
     @extend_schema(responses={200: OpenApiTypes.OBJECT})
     def get(self, request):
         start_date, end_date = resolve_date_range(request)
-        return Response(build_gst_report(start_date, end_date))
+        return Response(build_gst_report(start_date, end_date, **gst_report_filters(request)))
 
 
 class OperationalReportView(APIView):
@@ -257,7 +274,7 @@ class ReportExportView(APIView):
             headers = ["Metric", "Amount (INR)"]
             rows = [[k.replace("_", " ").title(), v] for k, v in data["summary"].items()]
         elif report_type == "gst":
-            data = build_gst_report(start_date, end_date)
+            data = build_gst_report(start_date, end_date, **gst_report_filters(request))
             title = f"GST SAC Summary ({start_date} to {end_date})"
             headers = ["SAC Code", "Qty", "Taxable", "CGST", "SGST", "IGST", "Total"]
             rows = [

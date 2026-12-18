@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building2, Calendar, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse, type ServiceCategoryRecord } from "../lib/api";
+import { GSTRateManager } from "../components/GSTRateManager";
 import { HealthPage } from "./HealthPage";
 import { InvoiceCustomizationPanel } from "../components/InvoiceCustomizationPanel";
 import { CalendarReport } from "../components/CalendarReport";
@@ -312,6 +313,18 @@ export function ReportsPage() {
 
       {tab === "gst" && gst && (
         <section className="ds-card p-6 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] p-4 print:hidden">
+            <div>
+              <h2 className="font-semibold">GST report</h2>
+              <p className="text-sm text-[var(--text-secondary)]">Amounts come from finalized invoices. Manage future rates here; existing invoices retain their saved tax.</p>
+            </div>
+            <GSTRateManager />
+          </div>
+          {gst.invoice_wise_breakdown.some(inv => Number(inv.taxable_amount) > 0 && Number(inv.cgst_amount) === 0 && Number(inv.sgst_amount) === 0 && Number(inv.igst_amount) === 0) && (
+            <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 print:hidden">
+              <strong>Zero GST recorded on some invoices.</strong> These amounts are saved on the issued invoices. Review their service and tax details with your accountant. Updating GST rates affects future billing.
+            </div>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
             {Object.entries(gst.summary).map(([k, v]) => (
               <div
@@ -409,7 +422,7 @@ export function ReportsPage() {
                 {gst.invoice_wise_breakdown.map((inv) => (
                   <tr key={inv.id}>
                     <td className="py-2.5 font-semibold text-[var(--accent-primary)]">
-                      {inv.invoice_number}
+                      <Link to={`/invoices/${inv.id}`} className="underline-offset-2 hover:underline">{inv.invoice_number}</Link>
                     </td>
                     <td className="py-2.5 text-xs text-[var(--text-secondary)]">
                       {inv.invoice_date}
@@ -524,11 +537,14 @@ export function SettingsPage() {
   });
 
   const handleApprove = async (ruleId: number) => {
+    const reference = window.prompt("Enter the notification or legal reference reviewed by your CA.");
+    if (!reference?.trim()) return;
+    if (!window.confirm("Confirm your CA has verified this rule, its applicability and ITC conditions.")) return;
     setError("");
     try {
       await apiFetch(`/gst/rule-versions/${ruleId}/approve/`, {
         method: "POST",
-        body: JSON.stringify({ verified_by_ca: true }),
+        body: JSON.stringify({ verified_by_ca: true, legal_reference: reference.trim() }),
       });
       queryClient.invalidateQueries({ queryKey: ["gst-rules"] });
     } catch (err) {
@@ -719,6 +735,7 @@ export function SettingsPage() {
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
             GST Rules &amp; Compliance Approval
           </h2>
+          <GSTRateManager />
         </div>
 
         <form onSubmit={handleCreateConfig} className="grid grid-cols-1 md:grid-cols-4 gap-3">

@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 interface ModalProps {
@@ -27,14 +27,30 @@ export function Modal({
   footer,
   maxWidth = "md",
 }: ModalProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]'
+    ) || []).filter(el => el.getClientRects().length > 0);
+    focusable()[0]?.focus();
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") closeRef.current();
+      if (e.key === "Tab") {
+        const elements = focusable();
+        const first = elements[0], last = elements[elements.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+      }
     };
     window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [open, onClose]);
+    return () => { window.removeEventListener("keydown", handleKey); previous?.focus(); };
+  }, [open]);
 
   if (!open) return null;
 
@@ -43,11 +59,12 @@ export function Modal({
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
     >
-      <div className={`w-full ${MAX_W[maxWidth]} ds-card shadow-xl overflow-hidden`}>
+      <div ref={dialogRef} className={`w-full ${MAX_W[maxWidth]} ds-card shadow-xl overflow-hidden`}>
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[var(--border-subtle)]">
           <div>
-            <h3 className="text-base font-semibold text-[var(--text-primary)]">{title}</h3>
+            <h3 id={titleId} className="text-lg font-semibold text-[var(--text-primary)]">{title}</h3>
             {subtitle && (
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">{subtitle}</p>
             )}
@@ -62,7 +79,7 @@ export function Modal({
           </button>
         </div>
 
-        <div className="p-6 max-h-[75vh] overflow-y-auto">{children}</div>
+        <div className="p-4 sm:p-6 max-h-[70vh] overflow-y-auto">{children}</div>
 
         {footer && (
           <div className="px-6 py-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 flex items-center justify-end gap-2.5">

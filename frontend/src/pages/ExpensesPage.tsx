@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { apiFetch, type ExpenseRecord, type PaginatedResponse } from "../lib/api";
 import {
-  DataTable,
+  DataTable, ListSearch, ListPagination,
   EmptyState,
   LoadingSkeleton,
   Modal,
@@ -15,6 +15,8 @@ import {
 import { StatusBadge } from "../components/StatusBadge";
 
 export function ExpensesPage() {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
   const [description, setDescription] = useState("");
@@ -25,8 +27,9 @@ export function ExpensesPage() {
   const [error, setError] = useState("");
 
   const { data, isLoading, isError, error: fetchError } = useQuery({
-    queryKey: ["expenses"],
-    queryFn: () => apiFetch<PaginatedResponse<ExpenseRecord>>("/expenses/"),
+    placeholderData: keepPreviousData,
+    queryKey: ["expenses", search, page],
+    queryFn: () => apiFetch<PaginatedResponse<ExpenseRecord>>(`/expenses/?search=${encodeURIComponent(search)}&page=${page}`),
   });
 
   const handleCreate = async (e: FormEvent) => {
@@ -192,6 +195,8 @@ export function ExpensesPage() {
         <DataTable
           columns={columns}
           data={data.results}
+          toolbar={<ListSearch value={search} onChange={v => { setSearch(v); setPage(1); }} placeholder="Search expenses…" />}
+          footer={<ListPagination page={page} count={data.count} hasNext={Boolean(data.next)} onPage={setPage} />}
           rowKey={(ex) => ex.id}
           emptyState={
             <EmptyState

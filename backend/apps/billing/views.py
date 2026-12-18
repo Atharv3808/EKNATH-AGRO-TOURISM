@@ -20,6 +20,7 @@ from apps.core.audit import log_audit_event
 from apps.core.models import BusinessProfile, FinancialYear
 from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule
 
+from .booking_conversion import booking_item_service, calculate_booking_lines, serialize_booking_lines
 from .models import Invoice, InvoiceItem, InvoiceStatus, InvoiceTemplateConfig, InvoiceType
 from .pdf import generate_invoice_pdf_bytes
 from .serializers import (
@@ -51,11 +52,14 @@ class InvoiceViewSet(viewsets.ModelViewSet):
     ordering_fields = ["id", "invoice_date", "grand_total", "created_at"]
 
     def get_queryset(self):
-        return (
+        qs = (
             Invoice.objects.filter(deleted_at__isnull=True)
             .select_related("customer", "booking", "financial_year", "tax_snapshot")
             .prefetch_related("items")
         )
+        if self.request.query_params.get("outstanding") == "true":
+            qs = qs.filter(balance_due__gt=0).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
+        return qs
 
     def perform_destroy(self, instance):
         if instance.status != InvoiceStatus.DRAFT:
@@ -129,6 +133,47 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         response["Content-Disposition"] = f'inline; filename="{filename}.pdf"'
         return response
 
+    @action(detail=False, methods=["get"], url_path="booking-preview")
+    def booking_preview(self, request):
+        try:
+            booking_id = int(request.query_params.get("booking_id", ""))
+            selected = [int(x) for x in request.query_params.getlist("item_id")]
+        except (TypeError, ValueError):
+            raise ValidationError({"booking_id": "Provide valid booking and item IDs."})
+        booking = get_object_or_404(
+            Booking.objects.select_related("customer"), pk=booking_id, deleted_at__isnull=True
+        )
+        from apps.bookings.models import BookingStatus
+        from django.db.models import Sum
+        active = Invoice.objects.filter(
+            booking=booking, deleted_at__isnull=True, invoice_type=InvoiceType.TAX_INVOICE
+        ).exclude(status=InvoiceStatus.CANCELLED)
+        billed = set(InvoiceItem.objects.filter(invoice__in=active).values_list("booking_item_id", flat=True))
+        items = booking.items.select_related("service__category", "resource__service__category").all()
+        if selected:
+            if len(set(selected)) != len(selected) or items.filter(id__in=selected).count() != len(selected):
+                raise ValidationError({"item_id": "Select unique items belonging to this booking."})
+            items = items.filter(id__in=selected)
+        else:
+            items = items.exclude(id__in=billed)
+        if any(item.id in billed for item in items):
+            raise ValidationError({"item_id": "Selected items have already been billed."})
+        profile = BusinessProfile.objects.filter(is_active=True).first()
+        lines = calculate_booking_lines(booking, items, profile.state_code if profile else "27", timezone.localdate(), preview=True)
+        rows, totals = serialize_booking_lines(lines)
+        applied = active.aggregate(total=Sum("advance_received"))["total"] or Decimal("0.00")
+        advance = min(max(Decimal("0.00"), booking.advance_received - applied), Decimal(totals["grand_total"]))
+        return Response({
+            "booking_id": booking.id, "booking_reference": booking.booking_reference,
+            "customer": booking.customer_id, "customer_name": booking.customer.name,
+            "customer_mobile": booking.customer.mobile, "customer_address": booking.customer.address,
+            "customer_gstin": booking.customer.gstin, "status": booking.status,
+            "items": rows, "totals": totals, "advance_received": str(advance),
+            "balance_due": str(Decimal(totals["grand_total"]) - advance),
+            "existing_invoices": list(active.values("id", "invoice_number", "draft_reference", "status")),
+            "can_generate": booking.status not in (BookingStatus.CANCELLED, BookingStatus.NO_SHOW) and bool(rows),
+        })
+
     @extend_schema(request=FromBookingSerializer, responses=InvoiceSerializer)
     @action(detail=False, methods=["post"], url_path="from-booking")
     def from_booking(self, request, pk=None):
@@ -173,22 +218,25 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             profile = BusinessProfile.objects.filter(is_active=True).first()
             biz_state_code = profile.state_code if profile else "27"
 
-            items_qs = booking.items.select_related("service__category").all()
-            if d.get("booking_item_ids"):
-                items_qs = items_qs.filter(id__in=d["booking_item_ids"])
+            items_qs = booking.items.select_related("service__category", "resource__service__category").all()
+            selected_ids = d.get("booking_item_ids") or []
+            if selected_ids:
+                if len(set(selected_ids)) != len(selected_ids) or items_qs.filter(id__in=selected_ids).count() != len(selected_ids):
+                    raise ValidationError({"booking_item_ids": "Select unique items belonging to this booking."})
+                items_qs = items_qs.filter(id__in=selected_ids)
             if not items_qs.exists():
                 raise ValidationError("No booking items found to convert.")
+            billed_ids = InvoiceItem.objects.filter(invoice__in=active_invoices).values_list("booking_item_id", flat=True)
+            if items_qs.filter(id__in=billed_ids).exists():
+                raise ValidationError({"booking_item_ids": "One or more items have already been billed."})
 
             already_applied_adv = (
-                active_invoices.aggregate(total=Sum("advance_received"))["total"]
-                or Decimal("0.00")
+                active_invoices.aggregate(total=Sum("advance_received"))["total"] or Decimal("0.00")
             )
             remaining_adv = max(Decimal("0.00"), booking.advance_received - already_applied_adv)
-            adv_to_apply = (
-                d["advance_received"]
-                if "advance_received" in request.data
-                else remaining_adv
-            )
+            adv_to_apply = d["advance_received"] if "advance_received" in request.data else remaining_adv
+            if adv_to_apply < 0 or adv_to_apply > remaining_adv:
+                raise ValidationError({"advance_received": "Advance exceeds the unallocated booking advance."})
 
             inv = Invoice.objects.create(
                 draft_reference=generate_draft_reference(),
@@ -205,52 +253,41 @@ class InvoiceViewSet(viewsets.ModelViewSet):
                 created_by=request.user,
             )
 
-            for b_item in items_qs:
-                sac = b_item.service.sac_code if b_item.service else ""
-                svc_cat = b_item.service.category if b_item.service else None
-                rule = find_applicable_approved_rule(
-                    sac_code=sac,
-                    unit_price=b_item.unit_price,
-                    as_of_date=inv.invoice_date,
+            lines = calculate_booking_lines(booking, items_qs, biz_state_code, inv.invoice_date,
+                actor=request.user, confirmations=d.get("supply_confirmations"))
+            if lines:
+                inv.place_of_supply_state_code = lines[0][2].place_of_supply_state_code
+                inv.place_of_supply_state = (
+                    profile.state if profile and inv.place_of_supply_state_code == biz_state_code
+                    else booking.customer.state
                 )
-                gst_rate = (
-                    None
-                    if rule
-                    else (b_item.service.default_gst_rate if b_item.service else Decimal("0.00"))
-                )
-                calc = calculate_line_gst(
-                    quantity=b_item.quantity,
-                    unit_price=b_item.unit_price,
-                    gst_rate=gst_rate,
-                    business_state_code=biz_state_code,
-                    customer_state_code=booking.customer.state_code,
-                    customer_gstin=booking.customer.gstin or "",
-                    sac_code=sac,
-                    rule_version=rule,
-                )
+                inv.supply_type = lines[0][2].supply_type
+                inv.save(update_fields=["place_of_supply_state_code", "place_of_supply_state", "supply_type"])
+            for b_item, rule, calc in lines:
+                service = booking_item_service(b_item)
                 InvoiceItem.objects.create(
-                    invoice=inv,
-                    service=b_item.service,
-                    service_category=svc_cat,
-                    booking_item=b_item,
-                    gst_rule_version=rule,
+                    invoice=inv, service=service,
+                    service_category=service.category if service else None,
+                    booking_item=b_item, gst_rule_version=rule,
                     description=b_item.description,
-                    sac_code=calc.sac_code,
-                    quantity=b_item.quantity,
-                    unit_price=b_item.unit_price,
-                    taxable_value=calc.taxable_value,
-                    gst_rate=calc.gst_rate,
-                    cgst_rate=calc.cgst_rate,
-                    cgst_amount=calc.cgst_amount,
-                    sgst_rate=calc.sgst_rate,
-                    sgst_amount=calc.sgst_amount,
-                    igst_rate=calc.igst_rate,
-                    igst_amount=calc.igst_amount,
-                    line_total=calc.line_total,
-                    itc_eligible=calc.itc_eligible,
+                    item_code=service.code if service else "",
+                    sac_code=calc.sac_code, quantity=b_item.quantity,
+                    unit_price=b_item.unit_price, discount_amount=b_item.discount_amount,
+                    taxable_value=calc.taxable_value, gst_rate=calc.gst_rate,
+                    cgst_rate=calc.cgst_rate, cgst_amount=calc.cgst_amount,
+                    sgst_rate=calc.sgst_rate, sgst_amount=calc.sgst_amount,
+                    igst_rate=calc.igst_rate, igst_amount=calc.igst_amount,
+                    line_total=calc.line_total, itc_eligible=calc.itc_eligible,
+                    supply_confirmation_reason=d.get("supply_confirmations", {}).get(str(b_item.id), ""),
                 )
 
             recalculate_invoice_totals(inv)
+            if inv.advance_received > inv.grand_total:
+                if "advance_received" in request.data:
+                    raise ValidationError({"advance_received": "Advance exceeds the invoice total."})
+                inv.advance_received = inv.grand_total
+                inv.save(update_fields=["advance_received"])
+                recalculate_invoice_totals(inv)
             log_audit_event(
                 user=request.user,
                 action="CREATE",

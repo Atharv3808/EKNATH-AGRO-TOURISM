@@ -15,6 +15,7 @@ interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   toolbar?: ReactNode;
   emptyState?: ReactNode;
+  footer?: ReactNode;
 }
 
 export function DataTable<T>({
@@ -24,6 +25,7 @@ export function DataTable<T>({
   onRowClick,
   toolbar,
   emptyState,
+  footer,
 }: DataTableProps<T>) {
   return (
     <div className="ds-card overflow-hidden">
@@ -35,7 +37,7 @@ export function DataTable<T>({
         <div className="p-6">{emptyState}</div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left border-collapse">
+          <table className="workspace-table w-full text-sm text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                 {columns.map((col) => (
@@ -66,6 +68,8 @@ export function DataTable<T>({
                   {columns.map((col) => (
                     <td
                       key={col.key}
+                      data-label={col.header}
+                      data-actions={/^(actions?|profile|receipt)$/i.test(col.header) ? "true" : undefined}
                       className={`py-3.5 px-4 align-middle ${
                         col.align === "right"
                           ? "text-right"
@@ -83,6 +87,7 @@ export function DataTable<T>({
           </table>
         </div>
       )}
+      {footer && <div className="px-4 sm:px-5 py-3 border-t border-[var(--border-subtle)]">{footer}</div>}
     </div>
   );
 }

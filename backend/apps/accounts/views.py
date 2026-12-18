@@ -3,6 +3,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, status, viewsets
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
@@ -12,7 +13,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 from apps.core.audit import log_audit_event
 
-from .models import Role
+from .models import Role, RoleCode
 from .permissions import IsAdminOrAbove, IsStaffOrAbove
 from .serializers import (
     CustomTokenObtainPairSerializer,
@@ -121,6 +122,11 @@ class UserViewSet(viewsets.ModelViewSet):
     filterset_fields = ["is_active", "role__code"]
     search_fields = ["email", "username", "first_name", "last_name", "phone"]
     ordering_fields = ["id", "email", "created_at"]
+
+    def perform_destroy(self, instance):
+        if (instance.is_superuser or instance.role_code == RoleCode.SUPER_ADMIN) and not self.request.user.has_role(RoleCode.SUPER_ADMIN):
+            raise PermissionDenied("Only a Super Admin can delete a Super Admin account.")
+        super().perform_destroy(instance)
 
     def perform_create(self, serializer):
         user = serializer.save()
