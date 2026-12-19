@@ -36,10 +36,12 @@ export function ServiceMasterEditor({ categories, children }: { categories: Serv
     } catch (err) { setError((err as Error).message); }
     finally { setSaving(false); }
   };
+  const selectedCat = categories.find(c => String(c.id) === form.category);
+  const autoGst = selectedCat?.gst_summary;
   return <>
     {children(edit)}
     <Modal open={open} onClose={() => setOpen(false)} title={id ? "Edit service" : "Add service"}
-      subtitle="Link the service to its GST category. Approved rules determine the invoice tax." maxWidth="lg">
+      subtitle="Default prices are GST-inclusive. The selected GST category determines tax rates automatically." maxWidth="lg">
       <form onSubmit={save} className="space-y-4">
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="grid sm:grid-cols-2 gap-3">
@@ -51,9 +53,14 @@ export function ServiceMasterEditor({ categories, children }: { categories: Serv
           <label className="field-label">Unit<select className="ds-input" value={form.unit} onChange={e => change("unit", e.target.value)}>
             {units.map(u => <option key={u}>{u}</option>)}
           </select></label>
-          <label className="field-label">Default price (₹)<input required type="number" min="0" step=".01" className="ds-input" value={form.base_price} onChange={e => change("base_price", e.target.value)} /></label>
-          <label className="field-label">SAC code<input className="ds-input" value={form.sac_code} onChange={e => change("sac_code", e.target.value)} /></label>
+          <label className="field-label">Default Price (GST Inclusive ₹)<input required type="number" min="0" step=".01" className="ds-input" value={form.base_price} onChange={e => change("base_price", e.target.value)} /></label>
+          <label className="field-label">SAC code<input className="ds-input" value={form.sac_code} placeholder={autoGst?.sac_code || ""} onChange={e => change("sac_code", e.target.value)} /></label>
         </div>
+        {autoGst && (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--accent-soft)]/40 px-4 py-2.5 text-xs text-[var(--text-primary)]">
+            <strong>Automatic GST Rule:</strong> {autoGst.gst_rate}% (CGST {autoGst.cgst_rate}% + SGST {autoGst.sgst_rate}%) · SAC {autoGst.sac_code} · GST is extracted automatically from the inclusive price.
+          </div>
+        )}
         <label className="field-label">Description<textarea className="ds-input" value={form.description} onChange={e => change("description", e.target.value)} /></label>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.is_active} onChange={e => change("is_active", e.target.checked)} /> Active in billing</label>
         <div className="flex justify-end gap-2"><SecondaryButton onClick={() => setOpen(false)}>Cancel</SecondaryButton>

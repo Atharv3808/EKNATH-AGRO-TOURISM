@@ -36,6 +36,7 @@ export function InvoicesPage() {
   const [categoryFilter, setCategoryFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [actionError, setActionError] = useState("");
 
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -89,9 +90,14 @@ export function InvoicesPage() {
   });
 
   const handleDuplicate = async (id: number) => {
-    const dup = await apiFetch<Invoice>(`/invoices/${id}/duplicate/`, { method: "POST" });
-    queryClient.invalidateQueries({ queryKey: ["invoices"] });
-    navigate(`/invoices/${dup.id}`);
+    setActionError("");
+    try {
+      const dup = await apiFetch<Invoice>(`/invoices/${id}/duplicate/`, { method: "POST" });
+      queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      navigate(`/invoices/${dup.id}`);
+    } catch (err) {
+      setActionError((err as Error).message);
+    }
   };
 
   const pendingColumns: DataTableColumn<Booking>[] = [
@@ -332,12 +338,17 @@ export function InvoicesPage() {
           </button>
           <button
             type="button"
-            onClick={() =>
-              downloadAuthenticatedFile(
-                `/invoices/${inv.id}/pdf/`,
-                `${(inv.invoice_number || inv.draft_reference).replace(/\//g, "_")}.pdf`
-              )
-            }
+            onClick={async () => {
+              setActionError("");
+              try {
+                await downloadAuthenticatedFile(
+                  `/invoices/${inv.id}/pdf/`,
+                  `${(inv.invoice_number || inv.draft_reference).replace(/\//g, "_")}.pdf`
+                );
+              } catch (err) {
+                setActionError((err as Error).message);
+              }
+            }}
             className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] hover:underline"
           >
             <FileDown className="h-3.5 w-3.5" /> PDF
@@ -360,6 +371,12 @@ export function InvoicesPage() {
           </Link>
         }
       />
+
+      {actionError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+          {actionError}
+        </div>
+      )}
 
       {/* Quick-Filter Tabs */}
       <div className="inline-flex flex-wrap rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 gap-1">

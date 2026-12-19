@@ -3,8 +3,9 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO, StringIO
 
-from django.db.models import Case, Count, DecimalField, F, Q, Sum, When
-from django.db.models.functions import TruncDate, TruncMonth
+from django.db.models import Case, Count, DecimalField, F, Q, Sum, Value, When
+from django.db.models.functions import Coalesce, NullIf, TruncDate, TruncMonth
+from django.utils import timezone
 from openpyxl import Workbook
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -23,19 +24,24 @@ def build_financial_report(start_date: date, end_date: date) -> dict:
     valid_invoices = Invoice.objects.filter(
         deleted_at__isnull=True,
         invoice_date__range=[start_date, end_date],
-    ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
+    ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]).annotate(
+        signed_taxable=signed_invoice_amount("taxable_amount"),
+        signed_grand=signed_invoice_amount("grand_total"),
+        signed_due=signed_invoice_amount("balance_due"),
+    )
 
     invoiced_totals = valid_invoices.aggregate(
-        taxable=Sum("taxable_amount"),
-        grand=Sum("grand_total"),
-        outstanding=Sum("balance_due"),
+        taxable=Sum("signed_taxable"),
+        grand=Sum("signed_grand"),
+        outstanding=Sum("signed_due"),
     )
     invoiced_revenue = invoiced_totals["grand"] or Decimal("0.00")
     taxable_revenue = invoiced_totals["taxable"] or Decimal("0.00")
     outstanding_receivables = (
         Invoice.objects.filter(deleted_at__isnull=True)
         .exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
-        .aggregate(total=Sum("balance_due"))["total"]
+        .annotate(signed_due=signed_invoice_amount("balance_due"))
+        .aggregate(total=Sum("signed_due"))["total"]
         or Decimal("0.00")
     )
 
@@ -60,7 +66,7 @@ def build_financial_report(start_date: date, end_date: date) -> dict:
     daily_revenue = [
         {"date": str(r["invoice_date"]), "invoiced_total": str(r["total"])}
         for r in valid_invoices.values("invoice_date")
-        .annotate(total=Sum("grand_total"))
+        .annotate(total=Sum("signed_grand"))
         .order_by("invoice_date")
     ]
     monthly_revenue = [
@@ -69,7 +75,7 @@ def build_financial_report(start_date: date, end_date: date) -> dict:
             "invoiced_total": str(r["total"]),
         }
         for r in valid_invoices.values("invoice_date__year", "invoice_date__month")
-        .annotate(total=Sum("grand_total"))
+        .annotate(total=Sum("signed_grand"))
         .order_by("invoice_date__year", "invoice_date__month")
     ]
     collection_summary = [
@@ -100,6 +106,10 @@ def build_financial_report(start_date: date, end_date: date) -> dict:
         "monthly_revenue": monthly_revenue,
         "collection_summary": collection_summary,
     }
+
+
+def _fmt_money(val) -> str:
+    return f"{(val if val is not None else Decimal('0.00')):.2f}"
 
 
 def signed_invoice_amount(field, *, item=False):
@@ -150,12 +160,12 @@ def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_
     hsn_sac_summary = [
         {
             "sac_code": r["sac_code"] or "UNSPECIFIED",
-            "quantity": str(r["qty"]),
-            "taxable_value": str(r["taxable"]),
-            "cgst_amount": str(r["cgst"]),
-            "sgst_amount": str(r["sgst"]),
-            "igst_amount": str(r["igst"]),
-            "total": str(r["total"]),
+            "quantity": _fmt_money(r["qty"]),
+            "taxable_value": _fmt_money(r["taxable"]),
+            "cgst_amount": _fmt_money(r["cgst"]),
+            "sgst_amount": _fmt_money(r["sgst"]),
+            "igst_amount": _fmt_money(r["igst"]),
+            "total": _fmt_money(r["total"]),
         }
         for r in items_qs.values("sac_code")
         .annotate(
@@ -171,12 +181,12 @@ def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_
 
     rate_wise_sales = [
         {
-            "gst_rate": str(r["gst_rate"]),
-            "taxable_value": str(r["taxable"]),
-            "cgst_amount": str(r["cgst"]),
-            "sgst_amount": str(r["sgst"]),
-            "igst_amount": str(r["igst"]),
-            "total": str(r["total"]),
+            "gst_rate": _fmt_money(r["gst_rate"]),
+            "taxable_value": _fmt_money(r["taxable"]),
+            "cgst_amount": _fmt_money(r["cgst"]),
+            "sgst_amount": _fmt_money(r["sgst"]),
+            "igst_amount": _fmt_money(r["igst"]),
+            "total": _fmt_money(r["total"]),
         }
         for r in items_qs.values("gst_rate")
         .annotate(
@@ -198,24 +208,38 @@ def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_
         or Decimal("0.00")
     )
 
+    # Older lines may store the category directly or only through the service.
+    # Group by the resolved category so the two representations share a row.
     category_wise_gst = [
         {
-            "category": r["service_category__name"] or r["service__category__name"] or "Uncategorized",
-            "taxable_value": str(r["taxable"]),
-            "cgst_amount": str(r["cgst"]),
-            "sgst_amount": str(r["sgst"]),
-            "igst_amount": str(r["igst"]),
-            "total_gst": str(r["cgst"] + r["sgst"] + r["igst"]),
+            "category": r["category_name"],
+            "taxable_value": _fmt_money(r["taxable"]),
+            "cgst_amount": _fmt_money(r["cgst"]),
+            "sgst_amount": _fmt_money(r["sgst"]),
+            "igst_amount": _fmt_money(r["igst"]),
+            "total_gst": _fmt_money(r["cgst"] + r["sgst"] + r["igst"]),
         }
-        for r in items_qs.values("service_category__name", "service__category__name")
-        .annotate(
+        for r in items_qs.order_by().values(category_name=Coalesce(
+            NullIf("service_category__name", Value("")),
+            NullIf("service__category__name", Value("")),
+            Value("Uncategorized"),
+        )).annotate(
             taxable=Sum("signed_taxable_value"),
             cgst=Sum("signed_cgst_amount"),
             sgst=Sum("signed_sgst_amount"),
             igst=Sum("signed_igst_amount"),
-        )
-        .order_by("-taxable")
+        ).order_by("-taxable", "category_name")
     ]
+
+    # A positive taxable line with no saved rule or override needs review.
+    # A recorded zero-rated or exempt rule is deliberately excluded.
+    adjusted_items = InvoiceItem.objects.filter(tax_adjustment_for__isnull=False).exclude(
+        invoice__status=InvoiceStatus.CANCELLED,
+    ).values("tax_adjustment_for_id")
+    review_invoice_ids = set(items_qs.filter(
+        taxable_value__gt=0, gst_rate=0, gst_rule_version__isnull=True,
+        is_tax_overridden=False,
+    ).exclude(id__in=adjusted_items).values_list("invoice_id", flat=True).distinct())
 
     monthly_gst_summary = [
         {
@@ -271,6 +295,8 @@ def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_
             "igst_amount": str(-inv.igst_amount if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.igst_amount),
             "grand_total": str(-inv.grand_total if inv.invoice_type == InvoiceType.CREDIT_NOTE else inv.grand_total),
             "status": inv.status,
+            "gst_review_required": inv.id in review_invoice_ids,
+            "place_of_supply_state_code": inv.place_of_supply_state_code,
         }
         for inv in valid_invoices.select_related("customer").order_by("-invoice_date", "-id")[:100]
     ]
@@ -300,25 +326,79 @@ def build_gst_report(start_date: date, end_date: date, *, category_id=None, gst_
              "customer_name": r["invoice__customer__name"], "customer_gstin": r["invoice__customer__gstin"],
              "taxable_amount": str(r["taxable"]), "cgst_amount": str(r["cgst"]),
              "sgst_amount": str(r["sgst"]), "igst_amount": str(r["igst"]), "grand_total": str(r["grand"]),
-             "status": r["invoice__status"]}
+             "status": r["invoice__status"], "gst_review_required": r["invoice_id"] in review_invoice_ids,
+             "place_of_supply_state_code": r["invoice__place_of_supply_state_code"]}
             for r in items_qs.values("invoice_id", "invoice__invoice_number", "invoice__invoice_type",
-                "invoice__invoice_date", "invoice__customer__name", "invoice__customer__gstin", "invoice__status")
+                "invoice__invoice_date", "invoice__customer__name", "invoice__customer__gstin", "invoice__status",
+                "invoice__place_of_supply_state_code")
             .annotate(taxable=Sum("signed_taxable_value"), cgst=Sum("signed_cgst_amount"),
                 sgst=Sum("signed_sgst_amount"), igst=Sum("signed_igst_amount"), grand=Sum("signed_line_total"))
             .order_by("-invoice__invoice_date", "-invoice_id")[:100]
         ]
 
+    cgst_val = totals["cgst"] or Decimal("0.00")
+    sgst_val = totals["sgst"] or Decimal("0.00")
+    igst_val = totals["igst"] or Decimal("0.00")
+    total_invoices = (
+        items_qs.values("invoice_id").distinct().count()
+        if filtered
+        else valid_invoices.count()
+    )
+    service_wise_gst = [
+        {
+            "service": r["service_name"],
+            "item_code": r["resolved_item_code"] or "—",
+            "sac_code": r["sac_code"] or "—",
+            "quantity": _fmt_money(r["qty"]),
+            "taxable_value": _fmt_money(r["taxable"]),
+            "cgst_amount": _fmt_money(r["cgst"]),
+            "sgst_amount": _fmt_money(r["sgst"]),
+            "igst_amount": _fmt_money(r["igst"]),
+            "total_gst": _fmt_money(r["cgst"] + r["sgst"] + r["igst"]),
+            "total": _fmt_money(r["total"]),
+        }
+        for r in items_qs.order_by().values(
+            "sac_code",
+            service_name=Coalesce(
+                NullIf("service__name", Value("")),
+                NullIf("description", Value("")),
+                Value("Uncategorized"),
+            ),
+            resolved_item_code=Coalesce(
+                NullIf("item_code", Value("")),
+                NullIf("service__code", Value("")),
+                Value(""),
+            ),
+        ).annotate(
+            qty=Sum("signed_quantity"),
+            taxable=Sum("signed_taxable_value"),
+            cgst=Sum("signed_cgst_amount"),
+            sgst=Sum("signed_sgst_amount"),
+            igst=Sum("signed_igst_amount"),
+            total=Sum("signed_line_total"),
+        ).order_by("-total", "service_name")
+    ]
+    unresolved_items_count = items_qs.filter(
+        Q(service_category__isnull=True, service__isnull=True)
+        | Q(taxable_value__gt=0, gst_rate=0, gst_rule_version__isnull=True, is_tax_overridden=False)
+    ).exclude(id__in=adjusted_items).count()
+
     return {
         "period": {"start_date": str(start_date), "end_date": str(end_date)},
         "summary": {
-            "taxable_sales": str(totals["taxable"] or Decimal("0.00")),
-            "cgst_total": str(totals["cgst"] or Decimal("0.00")),
-            "sgst_total": str(totals["sgst"] or Decimal("0.00")),
-            "igst_total": str(totals["igst"] or Decimal("0.00")),
-            "grand_total": str(totals["grand"] or Decimal("0.00")),
-            "total_input_gst_recorded": str(total_input_gst),
-            "eligible_itc_claimed": str(eligible_itc),
+            "total_inclusive_sales": _fmt_money(totals["grand"]),
+            "taxable_sales": _fmt_money(totals["taxable"]),
+            "cgst_total": _fmt_money(cgst_val),
+            "sgst_total": _fmt_money(sgst_val),
+            "igst_total": _fmt_money(igst_val),
+            "total_gst": _fmt_money(cgst_val + sgst_val + igst_val),
+            "grand_total": _fmt_money(totals["grand"]),
+            "total_invoices": total_invoices,
+            "total_input_gst_recorded": _fmt_money(total_input_gst),
+            "eligible_itc_claimed": _fmt_money(eligible_itc),
+            "unresolved_items_count": unresolved_items_count,
         },
+        "service_wise_gst": service_wise_gst,
         "hsn_sac_summary": hsn_sac_summary,
         "rate_wise_sales": rate_wise_sales,
         "category_wise_gst": category_wise_gst,
@@ -348,7 +428,10 @@ def build_operational_report(start_date: date, end_date: date) -> dict:
     valid_invoices = Invoice.objects.filter(
         deleted_at__isnull=True,
         invoice_date__range=[start_date, end_date],
-    ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED])
+    ).exclude(status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]).annotate(
+        signed_grand=signed_invoice_amount("grand_total"),
+        signed_due=signed_invoice_amount("balance_due"),
+    )
 
     service_wise_revenue = [
         {
@@ -357,9 +440,13 @@ def build_operational_report(start_date: date, end_date: date) -> dict:
             "taxable_revenue": str(r["taxable"]),
             "total_revenue": str(r["total"]),
         }
-        for r in InvoiceItem.objects.filter(invoice__in=valid_invoices)
+        for r in InvoiceItem.objects.filter(invoice__in=valid_invoices).annotate(
+            signed_qty=signed_invoice_amount("quantity", item=True),
+            signed_taxable=signed_invoice_amount("taxable_value", item=True),
+            signed_total=signed_invoice_amount("line_total", item=True),
+        )
         .values("service__name")
-        .annotate(qty=Sum("quantity"), taxable=Sum("taxable_value"), total=Sum("line_total"))
+        .annotate(qty=Sum("signed_qty"), taxable=Sum("signed_taxable"), total=Sum("signed_total"))
         .order_by("-total")
     ]
 
@@ -372,7 +459,7 @@ def build_operational_report(start_date: date, end_date: date) -> dict:
             "balance_due": str(r["due"]),
         }
         for r in valid_invoices.values("customer__id", "customer__name")
-        .annotate(cnt=Count("id"), total=Sum("grand_total"), due=Sum("balance_due"))
+        .annotate(cnt=Count("id"), total=Sum("signed_grand"), due=Sum("signed_due"))
         .order_by("-total")[:20]
     ]
 
@@ -416,6 +503,54 @@ def export_report_xlsx(title: str, headers: list[str], rows: list[list]) -> byte
     ws.append(headers)
     for row in rows:
         ws.append(row)
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_gst_ca_xlsx(report_data: dict, start_date: date, end_date: date) -> bytes:
+    """Multi-sheet CA-ready GST Excel workbook (Summary, Rate-Wise, Service-Wise, Category, HSN/SAC, Invoices)."""
+    wb = Workbook()
+
+    ws = wb.active
+    ws.title = "GST Summary"
+    ws.append(["Eknath Agro Tourism - GST Report", f"{start_date} to {end_date}"])
+    ws.append(["Metric", "Value"])
+    for k, v in report_data["summary"].items():
+        ws.append([k.replace("_", " ").title(), v])
+
+    def add_sheet(name: str, headers: list[str], rows: list[list]):
+        s = wb.create_sheet(title=name[:31])
+        s.append(headers)
+        for row in rows:
+            s.append(row)
+
+    add_sheet(
+        "Rate-Wise GST",
+        ["GST Rate (%)", "Taxable Value", "CGST", "SGST", "IGST", "Total"],
+        [[r["gst_rate"], r["taxable_value"], r["cgst_amount"], r["sgst_amount"], r["igst_amount"], r["total"]] for r in report_data.get("rate_wise_sales", [])],
+    )
+    add_sheet(
+        "Service-Wise GST",
+        ["Service", "Item Code", "SAC", "Qty", "Taxable", "CGST", "SGST", "IGST", "Total GST", "Inclusive Total"],
+        [[r["service"], r["item_code"], r["sac_code"], r["quantity"], r["taxable_value"], r["cgst_amount"], r["sgst_amount"], r["igst_amount"], r["total_gst"], r["total"]] for r in report_data.get("service_wise_gst", [])],
+    )
+    add_sheet(
+        "Category-Wise GST",
+        ["Category", "Taxable", "CGST", "SGST", "IGST", "Total GST"],
+        [[r["category"], r["taxable_value"], r["cgst_amount"], r["sgst_amount"], r["igst_amount"], r["total_gst"]] for r in report_data.get("category_wise_gst", [])],
+    )
+    add_sheet(
+        "HSN SAC Summary",
+        ["SAC Code", "Qty", "Taxable", "CGST", "SGST", "IGST", "Total"],
+        [[r["sac_code"], r["quantity"], r["taxable_value"], r["cgst_amount"], r["sgst_amount"], r["igst_amount"], r["total"]] for r in report_data.get("hsn_sac_summary", [])],
+    )
+    add_sheet(
+        "Invoice Register",
+        ["Invoice #", "Type", "Date", "Customer", "GSTIN", "POS", "Taxable", "CGST", "SGST", "IGST", "Grand Total", "Status", "Review Required"],
+        [[r["invoice_number"], r["invoice_type"], r["invoice_date"], r["customer_name"], r["customer_gstin"], r.get("place_of_supply_state_code", ""), r["taxable_amount"], r["cgst_amount"], r["sgst_amount"], r["igst_amount"], r["grand_total"], r["status"], "YES" if r.get("gst_review_required") else "NO"] for r in report_data.get("invoice_wise_breakdown", [])],
+    )
+
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -479,14 +614,25 @@ def build_calendar_report(
     inv_qs = Invoice.objects.filter(
         deleted_at__isnull=True,
         invoice_date__range=[start_date, end_date],
-    ).exclude(invoice_type=InvoiceType.CREDIT_NOTE)
+    )
 
     if invoice_status:
         inv_qs = inv_qs.filter(status=invoice_status)
-    if payment_status:
-        inv_qs = inv_qs.filter(payment_status=payment_status)
+    else:
+        inv_qs = inv_qs.exclude(status=InvoiceStatus.DRAFT)
+
+    if payment_status == "PAID":
+        inv_qs = inv_qs.filter(status=InvoiceStatus.PAID)
+    elif payment_status == "PARTIAL":
+        inv_qs = inv_qs.filter(status=InvoiceStatus.PARTIALLY_PAID)
+    elif payment_status == "UNPAID":
+        inv_qs = inv_qs.filter(status=InvoiceStatus.ISSUED, paid_amount=0, advance_received=0)
+
     if service_category:
-        inv_qs = inv_qs.filter(items__service_category_id=service_category).distinct()
+        inv_qs = inv_qs.filter(
+            Q(items__service_category_id=service_category)
+            | Q(items__service_category__isnull=True, items__service__category_id=service_category)
+        ).distinct()
     if item_code:
         inv_qs = inv_qs.filter(
             Q(items__item_code__iexact=item_code) | Q(items__sac_code__iexact=item_code)
@@ -515,6 +661,7 @@ def build_calendar_report(
             "total_gst": Decimal("0.00"),
             "total_discounts": Decimal("0.00"),
             "amount_received": Decimal("0.00"),
+            "invoice_settled": Decimal("0.00"),
             "pending_amount": Decimal("0.00"),
             "cancelled_invoices": 0,
             "booking_count": 0,
@@ -529,18 +676,21 @@ def build_calendar_report(
         if inv.status == InvoiceStatus.CANCELLED:
             bucket["cancelled_invoices"] += 1
             continue
+        sign = Decimal("-1") if inv.invoice_type == InvoiceType.CREDIT_NOTE else Decimal("1")
         bucket["invoice_count"] += 1
-        bucket["total_sales"] += inv.grand_total
-        bucket["taxable_amount"] += inv.taxable_amount
-        bucket["cgst_amount"] += inv.cgst_amount
-        bucket["sgst_amount"] += inv.sgst_amount
-        bucket["igst_amount"] += inv.igst_amount
-        bucket["total_gst"] += inv.cgst_amount + inv.sgst_amount + inv.igst_amount
-        bucket["total_discounts"] += inv.discount_amount
-        bucket["pending_amount"] += inv.balance_due
+        bucket["total_sales"] += sign * inv.grand_total
+        bucket["taxable_amount"] += sign * inv.taxable_amount
+        bucket["cgst_amount"] += sign * inv.cgst_amount
+        bucket["sgst_amount"] += sign * inv.sgst_amount
+        bucket["igst_amount"] += sign * inv.igst_amount
+        bucket["total_gst"] += sign * (inv.cgst_amount + inv.sgst_amount + inv.igst_amount)
+        bucket["total_discounts"] += sign * inv.discount_amount
+        bucket["invoice_settled"] += sign * (inv.advance_received + inv.paid_amount)
+        bucket["pending_amount"] += sign * inv.balance_due
 
     for pay in payments_qs:
-        bucket = days_map.get(pay.payment_date.date())
+        local_date = timezone.localtime(pay.payment_date).date()
+        bucket = days_map.get(local_date)
         if bucket:
             if pay.payment_type == "REFUND":
                 bucket["amount_received"] -= pay.amount
@@ -558,7 +708,7 @@ def build_calendar_report(
         if b["invoice_count"] > 0:
             if b["pending_amount"] <= Decimal("0.00"):
                 b["payment_status"] = "PAID"
-            elif b["amount_received"] > Decimal("0.00"):
+            elif b["invoice_settled"] > Decimal("0.00"):
                 b["payment_status"] = "PARTIAL"
             else:
                 b["payment_status"] = "UNPAID"

@@ -6,9 +6,13 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APIClient
 
+# pyrefly: ignore[missing-import]
 from apps.accounts.models import Role, RoleCode
+# pyrefly: ignore[missing-import]
 from apps.core.models import BusinessProfile
+# pyrefly: ignore[missing-import]
 from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule
+# pyrefly: ignore[missing-import]
 from apps.gst.models import GSTConfiguration, GSTRuleVersion, PlaceOfSupplyRule, RuleApprovalStatus, SupplyClassification
 
 User = get_user_model()
@@ -25,7 +29,7 @@ def test_approved_rule_is_used_without_ca_metadata():
     client = APIClient()
     client.force_authenticate(user=admin)
     url = reverse("gst-rule-version-approve", args=[rule.id])
-    assert client.post(url, {"verified_by_ca": True}, format="json").status_code == 400
+    assert client.post(url, {}, format="json").status_code == 200
     assert client.post(url, {"verified_by_ca": False, "legal_reference": "Reviewed reference"}, format="json").status_code == 200
     rule.refresh_from_db()
     assert not rule.verified_by_ca
@@ -35,21 +39,35 @@ def test_approved_rule_is_used_without_ca_metadata():
 
 @pytest.mark.django_db
 def test_gst_calculation_variants_and_place_of_supply():
-    # Intra-state 5% (CGST 2.5% + SGST 2.5%)
+    # Intra-state 5% inclusive (CGST 2.5% + SGST 2.5%) on 8000 - 500 = 7500
     intra = calculate_line_gst(
         quantity=Decimal("2"),
         unit_price=Decimal("4000.00"),
         discount_amount=Decimal("500.00"),
         gst_rate=Decimal("5.00"),
+        is_tax_inclusive=True,
         business_state_code="27",
         customer_state_code="27",
     )
     assert intra.supply_type == "INTRA_STATE"
-    assert intra.taxable_value == Decimal("7500.00")
-    assert intra.cgst_amount == Decimal("187.50")
-    assert intra.sgst_amount == Decimal("187.50")
+    assert intra.taxable_value == Decimal("7142.86")
+    assert intra.cgst_amount == Decimal("178.57")
+    assert intra.sgst_amount == Decimal("178.57")
     assert intra.igst_amount == Decimal("0.00")
-    assert intra.line_total == Decimal("7875.00")
+    assert intra.line_total == Decimal("7500.00")
+
+    # Intra-state 5% exclusive (explicit opt-in)
+    excl = calculate_line_gst(
+        quantity=Decimal("2"),
+        unit_price=Decimal("4000.00"),
+        discount_amount=Decimal("500.00"),
+        gst_rate=Decimal("5.00"),
+        is_tax_inclusive=False,
+        business_state_code="27",
+        customer_state_code="27",
+    )
+    assert excl.taxable_value == Decimal("7500.00")
+    assert excl.line_total == Decimal("7875.00")
 
     # Immovable property / accommodation in Maharashtra stays INTRA_STATE even for Karnataka customer
     accom_oos = calculate_line_gst(
@@ -64,7 +82,7 @@ def test_gst_calculation_variants_and_place_of_supply():
     assert accom_oos.supply_type == "INTRA_STATE"
     assert accom_oos.place_of_supply_state_code == "27"
 
-    # Registered B2B event management to Karnataka uses RECIPIENT_LOCATION -> INTER_STATE IGST
+    # Registered B2B event management to Karnataka uses RECIPIENT_LOCATION -> INTER_STATE IGST (inclusive)
     inter = calculate_line_gst(
         quantity=Decimal("1"),
         unit_price=Decimal("10000.00"),
@@ -75,8 +93,10 @@ def test_gst_calculation_variants_and_place_of_supply():
         place_of_supply_rule=PlaceOfSupplyRule.RECIPIENT_LOCATION,
     )
     assert inter.supply_type == "INTER_STATE"
-    assert inter.igst_amount == Decimal("1800.00")
+    assert inter.taxable_value == Decimal("8474.58")
+    assert inter.igst_amount == Decimal("1525.42")
     assert inter.cgst_amount == Decimal("0.00")
+    assert inter.line_total == Decimal("10000.00")
 
     # Tax-inclusive 18% on Rs 1180 -> taxable Rs 1000, IGST/CGST+SGST Rs 180
     incl = calculate_line_gst(
@@ -161,4 +181,83 @@ def test_gst_rule_approval_workflow_and_thresholds():
     )
     assert prev_res.status_code == status.HTTP_200_OK
     assert Decimal(prev_res.data["gst_rate"]) == Decimal("5.00")
-    assert Decimal(prev_res.data["line_total"]) == Decimal("9450.00")
+    assert Decimal(prev_res.data["line_total"]) == Decimal("9000.00")
+
+
+@pytest.mark.django_db
+def test_gst_rule_auto_version_auto_split_and_delete_protection():
+    admin_role, _ = Role.objects.get_or_create(code=RoleCode.ADMIN, defaults={"name": "Admin"})
+    admin = User.objects.create_user(email="autov@eknath.in", username="autov@eknath.in", password="Password123!", role=admin_role)
+    cfg = GSTConfiguration.objects.create(code="AUTOV", name="Auto Version Test", sac_code="996311")
+    client = APIClient()
+    client.force_authenticate(user=admin)
+
+    # First rule omits version_number and cgst/sgst/igst
+    r1 = client.post(reverse("gst-rule-version-list"), {
+        "configuration": cfg.id, "gst_rate": "5.00", "effective_from": "2026-04-01",
+    }, format="json")
+    assert r1.status_code == status.HTTP_201_CREATED, r1.data
+    assert r1.data["version_number"] == 1
+    assert Decimal(r1.data["cgst_rate"]) == Decimal("2.50")
+    assert Decimal(r1.data["sgst_rate"]) == Decimal("2.50")
+    assert Decimal(r1.data["igst_rate"]) == Decimal("5.00")
+
+    # Second rule auto-increments version_number
+    r2 = client.post(reverse("gst-rule-version-list"), {
+        "configuration": cfg.id, "gst_rate": "18.00", "effective_from": "2026-05-01",
+    }, format="json")
+    assert r2.status_code == status.HTTP_201_CREATED, r2.data
+    assert r2.data["version_number"] == 2
+
+    # Invalid threshold range rejected
+    bad = client.post(reverse("gst-rule-version-list"), {
+        "configuration": cfg.id, "gst_rate": "5.00", "effective_from": "2026-04-01",
+        "unit_rate_threshold_min": "5000.00", "unit_rate_threshold_max": "2000.00",
+    }, format="json")
+    assert bad.status_code == status.HTTP_400_BAD_REQUEST
+
+    # Approve r1 then verify DELETE is blocked
+    assert client.post(reverse("gst-rule-version-approve", args=[r1.data["id"]]), {}, format="json").status_code == 200
+    assert client.delete(reverse("gst-rule-version-detail", args=[r1.data["id"]])).status_code == status.HTTP_400_BAD_REQUEST
+
+
+@pytest.mark.django_db
+def test_gst_preview_handles_nulls_and_override_permissions():
+    staff_role, _ = Role.objects.get_or_create(code=RoleCode.STAFF, defaults={"name": "Staff"})
+    mgr_role, _ = Role.objects.get_or_create(code=RoleCode.MANAGER, defaults={"name": "Manager"})
+    staff = User.objects.create_user(email="pstaff@eknath.in", username="pstaff@eknath.in", password="Password123!", role=staff_role)
+    mgr = User.objects.create_user(email="pmgr@eknath.in", username="pmgr@eknath.in", password="Password123!", role=mgr_role)
+    cfg = GSTConfiguration.objects.create(code="PREVNULL", name="Prev Null", sac_code="996311")
+    GSTRuleVersion.objects.create(
+        configuration=cfg, version_number=1, gst_rate=Decimal("5.00"),
+        cgst_rate=Decimal("2.50"), sgst_rate=Decimal("2.50"), igst_rate=Decimal("5.00"),
+        effective_from=date(2026, 4, 1), approval_status=RuleApprovalStatus.APPROVED,
+    )
+    client = APIClient()
+    client.force_authenticate(user=staff)
+
+    # Null optional fields must not 400
+    res = client.post(reverse("gst-calculate"), {
+        "customer_gstin": None, "explicit_place_of_supply": None,
+        "items": [{"configuration": cfg.id, "sac_code": None, "gst_rate": None, "unit_price": "1000.00"}],
+    }, format="json")
+    assert res.status_code == status.HTTP_200_OK, res.data
+    assert Decimal(res.data["lines"][0]["gst_rate"]) == Decimal("5.00")
+
+    # Staff cannot preview tax override on single preview endpoint either
+    deny = client.post(reverse("gst-calculate-preview"), {
+        "configuration": cfg.id, "unit_price": "1000.00", "is_tax_overridden": True, "gst_rate": "12.00",
+    }, format="json")
+    assert deny.status_code == status.HTTP_400_BAD_REQUEST
+
+    # Manager override works cleanly
+    client.force_authenticate(user=mgr)
+    ok = client.post(reverse("gst-calculate-preview"), {
+        "configuration": cfg.id, "unit_price": "1000.00", "is_tax_overridden": True, "gst_rate": "12.00",
+    }, format="json")
+    assert ok.status_code == status.HTTP_200_OK, ok.data
+    assert Decimal(ok.data["gst_rate"]) == Decimal("12.00")
+    assert Decimal(ok.data["taxable_value"]) == Decimal("892.86")
+    assert Decimal(ok.data["cgst_amount"]) == Decimal("53.57")
+    assert Decimal(ok.data["sgst_amount"]) == Decimal("53.57")
+    assert Decimal(ok.data["line_total"]) == Decimal("1000.00")

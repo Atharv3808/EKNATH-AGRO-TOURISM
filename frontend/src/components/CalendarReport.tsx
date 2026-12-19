@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { todayIST } from "../lib/date";
 import { LoadingSkeleton, SecondaryButton } from "./ui";
 
 export interface CalendarDayMetric {
@@ -70,7 +71,7 @@ export function CalendarReport({
   onSelectDateRange,
 }: CalendarReportProps) {
   const [view, setView] = useState<"monthly" | "weekly" | "daily">("monthly");
-  const [anchorDate, setAnchorDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [anchorDate, setAnchorDate] = useState(todayIST);
 
   const params = new URLSearchParams({ view, date: anchorDate });
   if (serviceCategory) params.set("service_category", serviceCategory);
@@ -78,7 +79,7 @@ export function CalendarReport({
   if (paymentStatus) params.set("payment_status", paymentStatus);
   if (invoiceStatus) params.set("invoice_status", invoiceStatus);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ["report-calendar", view, anchorDate, serviceCategory, itemCode, paymentStatus, invoiceStatus],
     queryFn: () => apiFetch<CalendarReportResponse>(`/reports/calendar/?${params.toString()}`),
   });
@@ -118,7 +119,7 @@ export function CalendarReport({
               </SecondaryButton>
               <SecondaryButton
                 size="sm"
-                onClick={() => setAnchorDate(new Date().toISOString().slice(0, 10))}
+                onClick={() => setAnchorDate(todayIST())}
               >
                 Today
               </SecondaryButton>
@@ -171,6 +172,12 @@ export function CalendarReport({
             <span className="h-2 w-2 rounded-full bg-slate-300" /> No Invoices
           </span>
         </div>
+
+        {isError && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+            {(error as Error).message}
+          </div>
+        )}
 
         {isLoading ? (
           <LoadingSkeleton rows={4} />

@@ -6,6 +6,8 @@ from rest_framework.exceptions import ValidationError
 
 from apps.billing.models import Invoice, InvoiceStatus
 from apps.billing.services import recalculate_invoice_totals
+from apps.bookings.models import BookingLedgerEntry, LedgerEntryType
+from apps.bookings.services import recalculate_booking_totals, record_booking_history
 
 from .models import Payment, PaymentAllocation, PaymentType
 
@@ -91,5 +93,42 @@ def apply_payment_allocations(payment: Payment, allocations_data: list[dict]) ->
         else:
             invoice.status = InvoiceStatus.ISSUED
         invoice.save(update_fields=["status", "updated_at"])
+
+        # Keep booking financial ledger synchronized when payment is linked to a booking invoice
+        target_booking = payment.booking or invoice.booking
+        if target_booking is not None:
+            ledger_type_map = {
+                PaymentType.ADVANCE: LedgerEntryType.ADVANCE,
+                PaymentType.PARTIAL: LedgerEntryType.PARTIAL_PAYMENT,
+                PaymentType.FINAL: LedgerEntryType.FINAL_PAYMENT,
+                PaymentType.REFUND: LedgerEntryType.REFUND,
+            }
+            ledger_type = ledger_type_map.get(payment.payment_type, LedgerEntryType.PARTIAL_PAYMENT)
+            tx_ref = payment.transaction_id or payment.payment_reference
+            already_logged = BookingLedgerEntry.objects.filter(
+                booking=target_booking,
+                payment_method=payment.payment_method,
+                transaction_reference=tx_ref,
+            ).exists()
+            if not already_logged:
+                BookingLedgerEntry.objects.create(
+                    booking=target_booking,
+                    entry_type=ledger_type,
+                    payment_method=payment.payment_method,
+                    amount=amt,
+                    transaction_reference=tx_ref,
+                    entry_date=payment.payment_date,
+                    notes=payment.notes or f"Synced from payment {payment.payment_reference} ({invoice.invoice_number or invoice.draft_reference})",
+                    recorded_by=payment.recorded_by,
+                )
+                recalculate_booking_totals(target_booking)
+                record_booking_history(
+                    target_booking,
+                    action=f"LEDGER_{ledger_type}",
+                    actor=payment.recorded_by,
+                    from_status=target_booking.status,
+                    to_status=target_booking.status,
+                    notes=f"{ledger_type} of ₹{amt} via {payment.payment_method} ({payment.payment_reference})",
+                )
 
     return payment

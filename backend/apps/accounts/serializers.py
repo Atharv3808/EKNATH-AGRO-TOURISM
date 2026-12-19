@@ -24,6 +24,7 @@ class RoleSerializer(serializers.ModelSerializer):
 class UserProfileSerializer(serializers.ModelSerializer):
     role_code = serializers.CharField(read_only=True)
     role_name = serializers.CharField(source="role.name", read_only=True, default=None)
+    has_pin = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = User
@@ -37,17 +38,19 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "role",
             "role_code",
             "role_name",
+            "has_pin",
             "is_active",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "email", "username", "role", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "email", "username", "role", "has_pin", "is_active", "created_at", "updated_at"]
 
 
 class UserManageSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, min_length=8)
     role_code = serializers.CharField(read_only=True)
     role_name = serializers.CharField(source="role.name", read_only=True, default=None)
+    has_pin = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = User
@@ -61,12 +64,13 @@ class UserManageSerializer(serializers.ModelSerializer):
             "role",
             "role_code",
             "role_name",
+            "has_pin",
             "is_active",
             "password",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "created_at", "updated_at"]
+        read_only_fields = ["id", "has_pin", "created_at", "updated_at"]
 
     def validate(self, attrs):
         request = self.context.get("request")
@@ -111,3 +115,28 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 class LogoutSerializer(serializers.Serializer):
     refresh = serializers.CharField()
+
+
+class PinLoginSerializer(serializers.Serializer):
+    user_id = serializers.IntegerField(required=False)
+    email = serializers.EmailField(required=False)
+    pin = serializers.CharField(min_length=4, max_length=4)
+
+    def validate_pin(self, value: str) -> str:
+        if not value.isdigit() or len(value) != 4:
+            raise serializers.ValidationError("PIN must be exactly 4 digits.")
+        return value
+
+    def validate(self, attrs):
+        if not attrs.get("user_id") and not attrs.get("email"):
+            raise serializers.ValidationError("Select a staff member or provide email.")
+        return attrs
+
+
+class SetPinSerializer(serializers.Serializer):
+    pin = serializers.CharField(min_length=4, max_length=4, allow_blank=True)
+
+    def validate_pin(self, value: str) -> str:
+        if value and (not value.isdigit() or len(value) != 4):
+            raise serializers.ValidationError("PIN must be exactly 4 digits.")
+        return value

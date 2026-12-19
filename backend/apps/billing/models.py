@@ -67,6 +67,7 @@ class Invoice(models.Model):
     invoice_date = models.DateField(default=timezone.localdate, db_index=True)
     due_date = models.DateField(null=True, blank=True)
 
+    place_of_supply_override = models.CharField(max_length=2, blank=True, default="")
     place_of_supply_state = models.CharField(max_length=100, default="Maharashtra")
     place_of_supply_state_code = models.CharField(max_length=2, default="27")
     supply_type = models.CharField(
@@ -92,6 +93,7 @@ class Invoice(models.Model):
     payment_mode_summary = models.CharField(max_length=120, blank=True)
     notes = models.TextField(blank=True)
     terms_and_conditions = models.TextField(blank=True)
+    customer_snapshot = models.JSONField(null=True, blank=True)
     template_snapshot = models.JSONField(null=True, blank=True)
     cancellation_reason = models.TextField(blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
@@ -174,6 +176,10 @@ class InvoiceItem(models.Model):
         blank=True,
         related_name="invoice_items",
     )
+    tax_adjustment_for = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="tax_adjustments",
+    )
+    tax_adjustment_base = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     description = models.CharField(max_length=255)
     item_code = models.CharField(max_length=50, blank=True)
     sac_code = models.CharField(max_length=10, blank=True)
@@ -182,7 +188,7 @@ class InvoiceItem(models.Model):
     original_unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     is_price_overridden = models.BooleanField(default=False)
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
-    is_tax_inclusive = models.BooleanField(default=False)
+    is_tax_inclusive = models.BooleanField(default=True)
 
     taxable_value = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
     gst_rate = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))

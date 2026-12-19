@@ -17,6 +17,7 @@ export interface AuthUser {
   last_name: string;
   role_code: string | null;
   role_name: string | null;
+  has_pin?: boolean;
 }
 
 export interface PaginatedResponse<T> {
@@ -30,21 +31,30 @@ export interface Customer {
   id: number;
   name: string;
   mobile: string;
+  alternate_mobile?: string;
   email: string;
+  address?: string;
   city: string;
   state: string;
   state_code: string;
   gstin?: string;
   customer_type: "INDIVIDUAL" | "BUSINESS";
+  is_active?: boolean;
 }
 
 export interface Service {
   id: number;
   description?: string;
-  gst_summary?: { gst_rate: string; cgst_rate: string; sgst_rate: string; igst_rate: string; sac_code: string; itc_eligible: boolean; requires_supply_confirmation: boolean } | null;
+  gst_summary?: { gst_rate: string; cgst_rate: string; sgst_rate: string; igst_rate: string; sac_code: string; itc_eligible: boolean; requires_supply_confirmation: boolean; taxable_value?: string; cgst_amount?: string; sgst_amount?: string; total_tax?: string; line_total?: string } | null;
   category?: number;
+  category_code?: string;
+  category_name_mr?: string;
   name: string;
+  name_mr?: string;
   code: string;
+  icon_key?: string;
+  is_addon?: boolean;
+  parent_category_codes?: string;
   unit: string;
   base_price: string;
   sac_code?: string;
@@ -184,7 +194,7 @@ export const API_BASE_URL =
 
 let refreshPromise: Promise<string | null> | null = null;
 
-function clearAuthStorage() {
+export function clearAuthStorage() {
   localStorage.removeItem("access_token");
   localStorage.removeItem("refresh_token");
   localStorage.removeItem("auth_user");
@@ -247,7 +257,8 @@ export async function apiFetch<T>(
     });
   };
 
-  let response = await doRequest(localStorage.getItem("access_token"));
+  const isLogin = path.startsWith("/auth/login");
+  let response = await doRequest(isLogin ? null : localStorage.getItem("access_token"));
 
   if (
     response.status === 401 &&
@@ -333,6 +344,8 @@ export interface InvoiceItem {
   unit_price: string;
   discount_amount: string;
   is_tax_inclusive?: boolean;
+  tax_adjustment_for?: number | null;
+  tax_adjustment_base?: string;
   taxable_value?: string;
   gst_rate: string;
   cgst_amount?: string;
@@ -351,6 +364,9 @@ export interface Invoice {
   customer_name: string;
   customer_mobile: string;
   customer_gstin: string;
+  parent_invoice?: number | null;
+  gst_adjustment_available?: boolean;
+  gst_adjustment_notes?: { id: number; invoice_number: string; grand_total: string }[];
   customer_address?: string;
   payment_mode_summary?: string;
   terms_and_conditions?: string;
@@ -371,6 +387,17 @@ export interface Invoice {
   round_off_amount: string;
   grand_total: string;
   amount_in_words: string;
+  amount_in_words_mr?: string;
+  whatsapp_share_url?: string;
+  rate_wise_breakdown?: {
+    gst_rate: string;
+    taxable_value: string;
+    cgst_amount: string;
+    sgst_amount: string;
+    igst_amount: string;
+    total_tax: string;
+    line_total: string;
+  }[];
   advance_received: string;
   paid_amount: string;
   balance_due: string;
@@ -433,6 +460,15 @@ export interface DashboardSummary {
     paid_invoices?: number;
     pending_invoices?: number;
   };
+  today_summary?: {
+    date: string;
+    invoices_count: number;
+    invoiced_total: string;
+    cash_collected: string;
+    upi_bank_collected: string;
+    expenses_total: string;
+    estimated_profit: string;
+  };
   charts: {
     revenue_trend: { date: string; revenue: string }[];
     expense_breakdown: { category: string; total: string }[];
@@ -483,6 +519,7 @@ export interface ServiceCategoryImageRecord {
 export interface ServiceCategoryRecord {
   id: number;
   name: string;
+  name_mr?: string;
   code: string;
   description: string;
   image: string | null;
@@ -539,25 +576,37 @@ export interface InvoiceTemplateConfig {
   use_bilingual_table_headers: boolean;
 }
 
+async function uploadAuthenticatedForm<T>(path: string, form: FormData): Promise<T> {
+  const doUpload = (token: string | null) =>
+    fetch(`${API_BASE_URL}${path}`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+
+  let response = await doUpload(localStorage.getItem("access_token"));
+  if (response.status === 401) {
+    const newToken = await tryRefreshAccessToken();
+    if (newToken) {
+      response = await doUpload(newToken);
+    }
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401) clearAuthStorage();
+    throw new Error(data?.detail || JSON.stringify(data) || `HTTP ${response.status}`);
+  }
+  return data as T;
+}
+
 export async function uploadTemplateAsset(
   assetType: "logo" | "signature_image",
   file: File
 ): Promise<InvoiceTemplateConfig> {
-  const token = localStorage.getItem("access_token");
   const form = new FormData();
   form.append("asset_type", assetType);
   form.append("file", file);
-
-  const response = await fetch(`${API_BASE_URL}/invoice-template/asset/`, {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.detail || JSON.stringify(data) || `HTTP ${response.status}`);
-  }
-  return data as InvoiceTemplateConfig;
+  return uploadAuthenticatedForm<InvoiceTemplateConfig>("/invoice-template/asset/", form);
 }
 
 export async function uploadGalleryImage(
@@ -566,23 +615,12 @@ export async function uploadGalleryImage(
   altText: string,
   isPrimary: boolean
 ): Promise<ServiceCategoryImageRecord> {
-  const token = localStorage.getItem("access_token");
   const form = new FormData();
   form.append("image", file);
   if (categoryId) form.append("category", String(categoryId));
   if (altText) form.append("image_alt_text", altText);
   form.append("is_primary", String(isPrimary));
-
-  const response = await fetch(`${API_BASE_URL}/service-category-images/`, {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.detail || JSON.stringify(data) || `HTTP ${response.status}`);
-  }
-  return data as ServiceCategoryImageRecord;
+  return uploadAuthenticatedForm<ServiceCategoryImageRecord>("/service-category-images/", form);
 }
 
 export async function uploadCategoryImage(
@@ -590,19 +628,11 @@ export async function uploadCategoryImage(
   file: File,
   altText?: string
 ): Promise<ServiceCategoryRecord> {
-  const token = localStorage.getItem("access_token");
   const form = new FormData();
   form.append("image", file);
   if (altText) form.append("image_alt_text", altText);
-
-  const response = await fetch(`${API_BASE_URL}/service-categories/${categoryId}/image/`, {
-    method: "POST",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-    body: form,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(data?.detail || JSON.stringify(data) || `HTTP ${response.status}`);
-  }
-  return data as ServiceCategoryRecord;
+  return uploadAuthenticatedForm<ServiceCategoryRecord>(
+    `/service-categories/${categoryId}/image/`,
+    form
+  );
 }

@@ -20,6 +20,7 @@ import {
   SecondaryButton,
   type DataTableColumn,
 } from "../components/ui";
+import { fetchAllPages } from "../lib/pagination";
 import { ServiceMasterEditor } from "../components/ServiceMasterEditor";
 import { StatusBadge } from "../components/StatusBadge";
 
@@ -57,7 +58,15 @@ export function ServicesPage() {
 
   const { data, isLoading, isError, error: svcError } = useQuery({
     queryKey: ["services"],
-    queryFn: () => apiFetch<PaginatedResponse<Service>>("/services/"),
+    queryFn: () => fetchAllPages<Service>("/services/"),
+  });
+  const [svcSearch, setSvcSearch] = useState("");
+  const [svcCatFilter, setSvcCatFilter] = useState("");
+  const filteredServices = (data || []).filter((s) => {
+    const matchCat = !svcCatFilter || String(s.category) === svcCatFilter;
+    const q = svcSearch.trim().toLowerCase();
+    const matchQ = !q || s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || (s.sac_code || "").toLowerCase().includes(q);
+    return matchCat && matchQ;
   });
 
   const invalidateCatalog = () => {
@@ -85,6 +94,24 @@ export function ServicesPage() {
     try {
       await apiFetch(`/service-categories/${catId}/image/`, { method: "DELETE" });
       invalidateCatalog();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleToggleServiceActive = async (service: Service) => {
+    setError("");
+    try {
+      await apiFetch(`/services/${service.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !service.is_active }),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["services"] }),
+        queryClient.invalidateQueries({ queryKey: ["services-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["services-billing"] }),
+        queryClient.invalidateQueries({ queryKey: ["quick-bill-services"] }),
+      ]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -227,10 +254,35 @@ export function ServicesPage() {
     },
     {
       key: "rate",
-      header: "Base Rate (₹)",
+      header: "Price (GST Incl. ₹)",
       align: "right",
       render: (s) => (
         <span className="font-semibold text-[var(--text-primary)]">₹{s.base_price}</span>
+      ),
+    },
+    {
+      key: "gst",
+      header: "GST / Split",
+      align: "right",
+      render: (s) =>
+        s.gst_summary ? (
+          <div className="text-xs">
+            <span className="font-semibold text-[var(--accent-primary)]">{s.gst_summary.gst_rate}%</span>
+            <span className="block text-[10px] text-[var(--text-secondary)]">
+              C {s.gst_summary.cgst_rate}% / S {s.gst_summary.sgst_rate}%
+            </span>
+          </div>
+        ) : (
+          <span className="text-xs text-amber-700">Pending</span>
+        ),
+    },
+    {
+      key: "sac",
+      header: "SAC",
+      render: (s) => (
+        <span className="font-mono text-xs text-[var(--text-secondary)]">
+          {s.gst_summary?.sac_code || s.sac_code || "—"}
+        </span>
       ),
     },
     {
@@ -699,9 +751,54 @@ export function ServicesPage() {
         )}
         {data && (
           <DataTable
-            columns={[...serviceColumns, { key: "edit", header: "Actions", align: "right", render: (service: Service) =>
-              <SecondaryButton size="sm" onClick={() => edit(service)}><Pencil size={14} /> Edit</SecondaryButton> }]}
-            data={data.results}
+            columns={[
+              ...serviceColumns,
+              {
+                key: "edit",
+                header: "Actions",
+                align: "right",
+                render: (service: Service) => (
+                  <div className="inline-flex items-center gap-2">
+                    <SecondaryButton size="sm" onClick={() => edit(service)}>
+                      <Pencil size={14} /> Edit
+                    </SecondaryButton>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleServiceActive(service)}
+                      className={`text-xs font-semibold hover:underline ${
+                        service.is_active ? "text-red-600" : "text-[var(--accent-success)]"
+                      }`}
+                    >
+                      {service.is_active ? "Deactivate" : "Activate"}
+                    </button>
+                  </div>
+                ),
+              },
+            ]}
+            data={filteredServices}
+            toolbar={
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={svcSearch}
+                  onChange={(e) => setSvcSearch(e.target.value)}
+                  placeholder="Search by item code, service name, or SAC..."
+                  className="ds-input"
+                />
+                <select
+                  value={svcCatFilter}
+                  onChange={(e) => setSvcCatFilter(e.target.value)}
+                  className="ds-input"
+                >
+                  <option value="">All GST Categories</option>
+                  {(categories?.results || []).map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            }
             rowKey={(s) => s.id}
             emptyState={
               <EmptyState

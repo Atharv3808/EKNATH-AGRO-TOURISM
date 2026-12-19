@@ -1,27 +1,35 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
-import { PageHeader } from "../components/ui";
+import { Plus, Trash2, UserPlus } from "lucide-react";
+import { PageHeader, SecondaryButton } from "../components/ui";
+import { SearchableSelect } from "../components/SearchableSelect";
+import { QuickAddCustomerModal } from "../components/QuickAddCustomerModal";
+import { QuickAddItemModal } from "../components/QuickAddItemModal";
+import { useAuth } from "../context/AuthContext";
 import {
   apiFetch,
   type Booking,
   type BookingItem,
   type Customer,
-  type PaginatedResponse,
   type ResourceAvailabilityItem,
   type Service,
 } from "../lib/api";
+import { fetchAllPages } from "../lib/pagination";
+import { toLocalDatetimeInput } from "../lib/date";
 
 export function BookingFormPage() {
   const { id } = useParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canManageItems = ["SUPER_ADMIN", "ADMIN", "MANAGER"].includes(user?.role_code || "");
 
-  const [useNewCustomer, setUseNewCustomer] = useState(false);
   const [customerId, setCustomerId] = useState<string>("");
-  const [newCustomerName, setNewCustomerName] = useState("");
-  const [newCustomerMobile, setNewCustomerMobile] = useState("");
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [addedCustomers, setAddedCustomers] = useState<Customer[]>([]);
+  const [addItemRowIdx, setAddItemRowIdx] = useState<number | null>(null);
+  const [addedServices, setAddedServices] = useState<Service[]>([]);
 
   const [bookingKind, setBookingKind] = useState("OVERNIGHT");
   const [bookingScope, setBookingScope] = useState("INDIVIDUAL");
@@ -29,12 +37,12 @@ export function BookingFormPage() {
   const [startDatetime, setStartDatetime] = useState(() => {
     const d = new Date();
     d.setHours(12, 0, 0, 0);
-    return d.toISOString().slice(0, 16);
+    return toLocalDatetimeInput(d);
   });
   const [endDatetime, setEndDatetime] = useState(() => {
     const d = new Date(Date.now() + 86400000);
     d.setHours(10, 0, 0, 0);
-    return d.toISOString().slice(0, 16);
+    return toLocalDatetimeInput(d);
   });
   const [guestCount, setGuestCount] = useState(2);
   const [specialRequirements, setSpecialRequirements] = useState("");
@@ -53,15 +61,54 @@ export function BookingFormPage() {
     enabled: isEdit,
   });
 
-  const { data: customers } = useQuery({
+  const { data: customersList } = useQuery({
     queryKey: ["customers-list"],
-    queryFn: () => apiFetch<PaginatedResponse<Customer>>("/customers/"),
+    queryFn: () => fetchAllPages<Customer>("/customers/?is_active=true"),
   });
 
-  const { data: services } = useQuery({
+  const { data: servicesList } = useQuery({
     queryKey: ["services-list"],
-    queryFn: () => apiFetch<PaginatedResponse<Service>>("/services/?is_active=true"),
+    queryFn: () => fetchAllPages<Service>("/services/?is_active=true"),
   });
+
+  const mergedCustomers = useMemo(() => {
+    const map = new Map<number, Customer>();
+    (customersList || []).forEach((c) => map.set(c.id, c));
+    addedCustomers.forEach((c) => map.set(c.id, c));
+    return Array.from(map.values());
+  }, [customersList, addedCustomers]);
+
+  const mergedServices = useMemo(() => {
+    const map = new Map<number, Service>();
+    (servicesList || []).forEach((s) => map.set(s.id, s));
+    addedServices.forEach((s) => map.set(s.id, s));
+    return Array.from(map.values());
+  }, [servicesList, addedServices]);
+
+  const customers = customersList || addedCustomers.length ? { results: mergedCustomers } : undefined;
+  const services = servicesList || addedServices.length ? { results: mergedServices } : undefined;
+
+  const customerOptions = useMemo(
+    () =>
+      mergedCustomers.map((c) => ({
+        value: String(c.id),
+        label: c.name,
+        sublabel: [c.mobile, c.alternate_mobile, c.city].filter(Boolean).join(" · "),
+        keywords: `${c.name} ${c.mobile} ${c.alternate_mobile || ""} ${c.gstin || ""} ${c.email || ""}`,
+      })),
+    [mergedCustomers]
+  );
+
+  const serviceOptions = useMemo(
+    () =>
+      mergedServices.map((s) => ({
+        value: String(s.id),
+        label: s.name,
+        sublabel: `₹${s.base_price} · GST ${s.gst_summary?.gst_rate ?? s.default_gst_rate ?? "0"}% · ${s.code}`,
+        keywords: `${s.name} ${s.name_mr || ""} ${s.code} ${s.sac_code || ""} ${s.category_name || ""}`,
+      })),
+    [mergedServices]
+  );
 
   const { data: availability } = useQuery({
     queryKey: ["availability-check", startDatetime, endDatetime],
@@ -82,14 +129,24 @@ export function BookingFormPage() {
   const categoryFor = (item: BookingItem) =>
     availability?.resources.find(r => r.id === item.resource)?.service_category ||
     services?.results.find(s => s.id === item.service)?.category || item.service_category || null;
+  const selectedCustomer = customers?.results.find(c => String(c.id) === customerId);
   const { data: taxPreview } = useQuery({
-    queryKey: ["booking-form-tax", previewItems, availability, services],
+    queryKey: ["booking-form-tax", previewItems, availability, services, selectedCustomer?.state_code, selectedCustomer?.gstin],
     enabled: previewItems.length > 0 && Boolean(availability || services),
-    queryFn: () => apiFetch<{ lines: { cgst_amount: string; sgst_amount: string; igst_amount: string; line_total: string; gst_rate: string; gst_rule_missing: boolean }[] }>("/gst/calculate/", {
-      method: "POST", body: JSON.stringify({ items: previewItems.map(item => ({
-        service_category: categoryFor(item), quantity: item.quantity || "1", unit_price: item.unit_price || "0",
-        discount_amount: item.discount_amount || "0", sac_code: "",
-      })) }),
+    queryFn: () => apiFetch<{
+      lines: { taxable_value?: string; cgst_amount: string; sgst_amount: string; igst_amount: string; line_total: string; gst_rate: string; gst_rule_missing: boolean }[];
+      summary: { taxable_amount: string; cgst_amount: string; sgst_amount: string; igst_amount: string; total_tax: string; round_off_amount?: string; grand_total: string };
+    }>("/gst/calculate/", {
+      method: "POST", body: JSON.stringify({
+        customer_state_code: selectedCustomer?.state_code || "27",
+        customer_gstin: selectedCustomer?.gstin || "",
+        items: previewItems.map(item => ({
+          service: item.service || null,
+          service_category: categoryFor(item), quantity: item.quantity || "1", unit_price: item.unit_price || "0",
+          discount_amount: item.discount_amount || "0", sac_code: "",
+          is_tax_inclusive: true,
+        })),
+      }),
     }),
   });
 
@@ -99,8 +156,8 @@ export function BookingFormPage() {
       setBookingKind(existingBooking.booking_kind);
       setBookingScope(existingBooking.booking_scope);
       setStatusVal(existingBooking.status);
-      setStartDatetime(existingBooking.start_datetime.slice(0, 16));
-      setEndDatetime(existingBooking.end_datetime.slice(0, 16));
+      setStartDatetime(toLocalDatetimeInput(new Date(existingBooking.start_datetime)));
+      setEndDatetime(toLocalDatetimeInput(new Date(existingBooking.end_datetime)));
       setGuestCount(existingBooking.guest_count);
       setSpecialRequirements(existingBooking.special_requirements);
       setInternalNotes(existingBooking.internal_notes);
@@ -125,6 +182,10 @@ export function BookingFormPage() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isEdit && !customerId) {
+      setError("Please select a customer or click + Add Customer.");
+      return;
+    }
     setError("");
     setSubmitting(true);
     try {
@@ -149,11 +210,7 @@ export function BookingFormPage() {
 
       if (isEdit && existingBooking?.linked_invoices?.some(i => i.status !== "CANCELLED")) delete payload.items;
       if (!isEdit) {
-        if (useNewCustomer) {
-          payload.new_customer = { name: newCustomerName, mobile: newCustomerMobile };
-        } else {
-          payload.customer = Number(customerId);
-        }
+        payload.customer = Number(customerId);
         if (advanceAmount && Number(advanceAmount) > 0) {
           payload.initial_advance = {
             amount: advanceAmount,
@@ -191,50 +248,28 @@ export function BookingFormPage() {
       <form onSubmit={handleSubmit} className="ds-card p-4 sm:p-7 space-y-7">
         <div className="section-heading"><span>01</span><div><h2>Guest &amp; reservation</h2><p>Choose the guest and booking dates.</p></div></div>
         {!isEdit && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-semibold text-[var(--text-primary)]">Customer</label>
-              <button
-                type="button"
-                onClick={() => setUseNewCustomer((v) => !v)}
-                className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
-              >
-                {useNewCustomer ? "Select Existing Customer" : "+ Quick Create New Customer"}
-              </button>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-[var(--text-primary)]">Customer *</label>
+              <SecondaryButton size="sm" onClick={() => setShowAddCustomer(true)}>
+                <UserPlus className="h-3.5 w-3.5" /> + Add Customer
+              </SecondaryButton>
             </div>
-            {useNewCustomer ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  required
-                  placeholder="Customer Full Name"
-                  value={newCustomerName}
-                  onChange={(e) => setNewCustomerName(e.target.value)}
-                  className="ds-input"
-                />
-                <input
-                  type="text"
-                  required
-                  placeholder="10-digit Mobile Number"
-                  value={newCustomerMobile}
-                  onChange={(e) => setNewCustomerMobile(e.target.value)}
-                  className="ds-input"
-                />
-              </div>
-            ) : (
-              <select
-                required
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="ds-input"
-              >
-                <option value="">-- Select Customer --</option>
-                {customers?.results.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.mobile})
-                  </option>
-                ))}
-              </select>
+            <SearchableSelect
+              options={customerOptions}
+              value={customerId}
+              onChange={setCustomerId}
+              placeholder="-- Select Customer --"
+              searchPlaceholder="Search customer by name or mobile..."
+              emptyText="No matching customer. Click + Add Customer above."
+              ariaLabel="Select Customer"
+            />
+            {selectedCustomer && (
+              <p className="text-xs text-[var(--text-secondary)]">
+                Selected: <strong className="text-[var(--text-primary)]">{selectedCustomer.name}</strong> · {selectedCustomer.mobile}
+                {selectedCustomer.alternate_mobile ? ` / ${selectedCustomer.alternate_mobile}` : ""}
+                {selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ""}
+              </p>
             )}
           </div>
         )}
@@ -350,28 +385,39 @@ export function BookingFormPage() {
                   </option>
                 ))}
               </select></label>
-              <label className="field-label">Service
-              <select
-                value={item.service || ""}
-                disabled={Boolean(availability?.resources.find(r => r.id === item.resource)?.service)}
-                onChange={(e) => {
-                  const svcId = e.target.value ? Number(e.target.value) : null;
-                  const svc = services?.results.find((s) => s.id === svcId);
-                  updateItem(idx, {
-                    service: svcId,
-                    description: svc ? svc.name : item.description,
-                    unit_price: svc ? svc.base_price : item.unit_price,
-                  });
-                }}
-                className="ds-input"
-              >
-                <option value="">-- Service (Optional) --</option>
-                {services?.results.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} (₹{s.base_price})
-                  </option>
-                ))}
-              </select></label>
+              <div className="field-label">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span>Service</span>
+                  {canManageItems && !availability?.resources.find((r) => r.id === item.resource)?.service && (
+                    <button
+                      type="button"
+                      onClick={() => setAddItemRowIdx(idx)}
+                      className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline"
+                    >
+                      + Add Item
+                    </button>
+                  )}
+                </div>
+                <SearchableSelect
+                  options={serviceOptions}
+                  value={item.service ? String(item.service) : ""}
+                  disabled={Boolean(availability?.resources.find((r) => r.id === item.resource)?.service)}
+                  onChange={(val) => {
+                    const svcId = val ? Number(val) : null;
+                    const svc = services?.results.find((s) => s.id === svcId);
+                    updateItem(idx, {
+                      service: svcId,
+                      service_category: svc ? svc.category : item.service_category,
+                      description: svc ? svc.name : item.description,
+                      unit_price: svc ? svc.base_price : item.unit_price,
+                    });
+                  }}
+                  placeholder="-- Select Item / Service --"
+                  searchPlaceholder="Search item name, Marathi name, or code..."
+                  emptyText={canManageItems ? "No item found. Click + Add Item." : "No item found."}
+                  ariaLabel={`Select service for item ${idx + 1}`}
+                />
+              </div>
               <label className="field-label">Description
               <input
                 type="text"
@@ -391,7 +437,7 @@ export function BookingFormPage() {
                 onChange={(e) => updateItem(idx, { quantity: e.target.value })}
                 className="ds-input"
               /></label>
-              <label className="field-label">Unit price before GST (₹)
+              <label className="field-label">Unit Price (GST Inclusive ₹)
               <input
                 type="number"
                 step="0.01"
@@ -408,12 +454,28 @@ export function BookingFormPage() {
               </div>
               {taxPreview?.lines[idx] && <div className="mt-3 text-sm text-[var(--text-secondary)]">
                 {taxPreview.lines[idx].gst_rule_missing ? "GST unavailable. Link a service with an approved GST rule." : <>
-                  GST {taxPreview.lines[idx].gst_rate}% · CGST ₹{taxPreview.lines[idx].cgst_amount} · SGST ₹{taxPreview.lines[idx].sgst_amount} · IGST ₹{taxPreview.lines[idx].igst_amount}
-                  <strong className="ml-2 text-[var(--text-primary)]">Total with GST ₹{taxPreview.lines[idx].line_total}</strong>
+                  Taxable ₹{taxPreview.lines[idx].taxable_value || "0.00"} · GST {taxPreview.lines[idx].gst_rate}% · CGST ₹{taxPreview.lines[idx].cgst_amount} · SGST ₹{taxPreview.lines[idx].sgst_amount} · IGST ₹{taxPreview.lines[idx].igst_amount}
+                  <strong className="ml-2 text-[var(--text-primary)]">Final (GST Incl.) ₹{taxPreview.lines[idx].line_total}</strong>
                 </>}
               </div>}
             </div>
           ))}
+          {taxPreview?.summary && Number(taxPreview.summary.grand_total) > 0 && (
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--accent-soft)]/35 p-4 flex flex-wrap items-center justify-between gap-3 text-sm">
+              <div className="space-y-0.5 text-xs text-[var(--text-secondary)]">
+                <p className="font-semibold text-[var(--text-primary)]">Booking Total (GST Inclusive)</p>
+                <p>
+                  Taxable ₹{taxPreview.summary.taxable_amount} · CGST ₹{taxPreview.summary.cgst_amount} · SGST ₹{taxPreview.summary.sgst_amount} · IGST ₹{taxPreview.summary.igst_amount}
+                  {taxPreview.summary.round_off_amount && Number(taxPreview.summary.round_off_amount) !== 0
+                    ? ` · Round off ₹${taxPreview.summary.round_off_amount}`
+                    : ""}
+                </p>
+              </div>
+              <p className="text-lg font-bold text-[var(--accent-primary)]">
+                ₹{taxPreview.summary.grand_total}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="section-heading border-t border-[var(--border-subtle)] pt-6"><span>03</span><div><h2>Payment &amp; notes</h2><p>Record an advance and any special requirements.</p></div></div>
@@ -484,6 +546,32 @@ export function BookingFormPage() {
           </button>
         </div>
       </form>
+
+      <QuickAddCustomerModal
+        open={showAddCustomer}
+        onClose={() => setShowAddCustomer(false)}
+        onCreated={(cust) => {
+          setAddedCustomers((prev) => [cust, ...prev.filter((c) => c.id !== cust.id)]);
+          setCustomerId(String(cust.id));
+        }}
+      />
+
+      <QuickAddItemModal
+        open={addItemRowIdx !== null}
+        onClose={() => setAddItemRowIdx(null)}
+        onCreated={(svc) => {
+          setAddedServices((prev) => [svc, ...prev.filter((s) => s.id !== svc.id)]);
+          if (addItemRowIdx !== null) {
+            updateItem(addItemRowIdx, {
+              service: svc.id,
+              service_category: svc.category,
+              description: svc.name,
+              unit_price: svc.base_price,
+            });
+          }
+          setAddItemRowIdx(null);
+        }}
+      />
     </div>
   );
 }

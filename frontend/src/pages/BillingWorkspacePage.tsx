@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CalendarCheck, Keyboard, Plus, Trash2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { AlertTriangle, CalendarCheck, Keyboard, Plus, Trash2, UserPlus } from "lucide-react";
 import { BookingBilling, BookingPicker } from "../components/BookingBilling";
 import { ServiceCategoryCardGrid } from "../components/ServiceCategoryCardGrid";
+import { SearchableSelect } from "../components/SearchableSelect";
+import { QuickAddCustomerModal } from "../components/QuickAddCustomerModal";
+import { QuickAddItemModal } from "../components/QuickAddItemModal";
+import { gstStates } from "../lib/gstStates";
 import { InvoiceSummary } from "../components/InvoiceSummary";
+import { useAuth } from "../context/AuthContext";
 import { FormSection, PageHeader, PrimaryButton, SecondaryButton } from "../components/ui";
 import {
   apiFetch,
@@ -12,10 +18,11 @@ import {
   type Customer,
   type Invoice,
   type InvoiceItem,
-  type PaginatedResponse,
   type Service,
   type ServiceCategoryRecord,
 } from "../lib/api";
+import { fetchAllPages } from "../lib/pagination";
+import { todayIST } from "../lib/date";
 
 interface BackendCalcResponse {
   lines: {
@@ -29,7 +36,11 @@ interface BackendCalcResponse {
     itc_eligible: boolean;
     itc_warning_message: string;
     sac_code: string;
+    cgst_rate?: string;
+    sgst_rate?: string;
+    igst_rate?: string;
     gst_rule_missing?: boolean;
+    requires_supply_confirmation?: boolean;
   }[];
   summary: {
     taxable_amount: string;
@@ -37,6 +48,7 @@ interface BackendCalcResponse {
     sgst_amount: string;
     igst_amount: string;
     total_tax: string;
+    round_off_amount?: string;
     grand_total: string;
   };
 }
@@ -57,25 +69,30 @@ export function BillingWorkspacePage() {
 
 function StandaloneBillingWorkspace() {
   const navigate = useNavigate();
+  const { i18n } = useTranslation();
+  const { user } = useAuth();
+  const canOverrideTax = ["SUPER_ADMIN", "ADMIN", "MANAGER"].includes(user?.role_code || "");
   const [searchParams] = useSearchParams();
   const bookingIdParam = searchParams.get("booking");
   const isPartialBilling = searchParams.get("partial") === "1";
   const serviceSearchRef = useRef<HTMLInputElement>(null);
   const [prefilledBookingId, setPrefilledBookingId] = useState<number | null>(null);
 
-  const [useNewCustomer, setUseNewCustomer] = useState(false);
   const [customerId, setCustomerId] = useState("");
-  const [newCustomerName, setNewCustomerName] = useState("");
-  const [newCustomerMobile, setNewCustomerMobile] = useState("");
-  const [newCustomerGstin, setNewCustomerGstin] = useState("");
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [addedCustomers, setAddedCustomers] = useState<Customer[]>([]);
+  const [addItemRowIdx, setAddItemRowIdx] = useState<number | null>(null);
+  const [addedServices, setAddedServices] = useState<Service[]>([]);
+  const [invoiceLang, setInvoiceLang] = useState<"en" | "mr">(i18n.language === "mr" ? "mr" : "en");
 
-  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [placeOfSupplyCode, setPlaceOfSupplyCode] = useState("27");
+  const [invoiceDate, setInvoiceDate] = useState(todayIST);
+  const [placeOfSupplyCode, setPlaceOfSupplyCode] = useState("");
   const [advanceReceived, setAdvanceReceived] = useState("0.00");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [calcResult, setCalcResult] = useState<BackendCalcResponse | null>(null);
+  const [previewError, setPreviewError] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategoryRecord | null>(null);
   const [draftServiceId, setDraftServiceId] = useState("");
   const [draftItemCode, setDraftItemCode] = useState("");
@@ -97,26 +114,66 @@ function StandaloneBillingWorkspace() {
       unit_price: "0.00",
       discount_amount: "0.00",
       gst_rate: "0.00",
-      is_tax_inclusive: false,
+      is_tax_inclusive: true,
       is_tax_overridden: false,
       tax_override_reason: "",
     },
   ]);
 
-  const { data: customers } = useQuery({
+  const { data: customersList } = useQuery({
     queryKey: ["customers-billing"],
-    queryFn: () => apiFetch<PaginatedResponse<Customer>>("/customers/"),
+    queryFn: () => fetchAllPages<Customer>("/customers/?is_active=true"),
   });
 
-  const { data: categories, isLoading: categoriesLoading } = useQuery({
+  const { data: categoriesList, isLoading: categoriesLoading } = useQuery({
     queryKey: ["gst-categories-billing"],
-    queryFn: () => apiFetch<PaginatedResponse<ServiceCategoryRecord>>("/gst/categories/?is_active=true"),
+    queryFn: () => fetchAllPages<ServiceCategoryRecord>("/gst/categories/?is_active=true"),
   });
 
-  const { data: services } = useQuery({
+  const { data: servicesList } = useQuery({
     queryKey: ["services-billing"],
-    queryFn: () => apiFetch<PaginatedResponse<Service>>("/services/?is_active=true"),
+    queryFn: () => fetchAllPages<Service>("/services/?is_active=true"),
   });
+
+  const mergedCustomers = useMemo(() => {
+    const map = new Map<number, Customer>();
+    (customersList || []).forEach((c) => map.set(c.id, c));
+    addedCustomers.forEach((c) => map.set(c.id, c));
+    return Array.from(map.values());
+  }, [customersList, addedCustomers]);
+
+  const mergedServices = useMemo(() => {
+    const map = new Map<number, Service>();
+    (servicesList || []).forEach((s) => map.set(s.id, s));
+    addedServices.forEach((s) => map.set(s.id, s));
+    return Array.from(map.values());
+  }, [servicesList, addedServices]);
+
+  const customers = customersList || addedCustomers.length ? { results: mergedCustomers } : undefined;
+  const categories = categoriesList ? { results: categoriesList } : undefined;
+  const services = servicesList || addedServices.length ? { results: mergedServices } : undefined;
+
+  const customerOptions = useMemo(
+    () =>
+      mergedCustomers.map((c) => ({
+        value: String(c.id),
+        label: c.name,
+        sublabel: [c.mobile, c.alternate_mobile, c.city].filter(Boolean).join(" · "),
+        keywords: `${c.name} ${c.mobile} ${c.alternate_mobile || ""} ${c.gstin || ""} ${c.email || ""}`,
+      })),
+    [mergedCustomers]
+  );
+
+  const serviceOptions = useMemo(
+    () =>
+      mergedServices.map((s) => ({
+        value: String(s.id),
+        label: s.name,
+        sublabel: `₹${s.base_price} · GST ${s.gst_summary?.gst_rate ?? s.default_gst_rate ?? "0"}% · ${s.code}`,
+        keywords: `${s.name} ${s.name_mr || ""} ${s.code} ${s.sac_code || ""} ${s.category_name || ""}`,
+      })),
+    [mergedServices]
+  );
 
   const { data: linkedBooking } = useQuery({
     queryKey: ["booking-for-billing", bookingIdParam],
@@ -127,7 +184,6 @@ function StandaloneBillingWorkspace() {
   useEffect(() => {
     if (!linkedBooking || prefilledBookingId === linkedBooking.id) return;
     setPrefilledBookingId(linkedBooking.id);
-    setUseNewCustomer(false);
     setCustomerId(String(linkedBooking.customer));
     if (linkedBooking.customer_state_code) {
       setPlaceOfSupplyCode(linkedBooking.customer_state_code);
@@ -151,7 +207,7 @@ function StandaloneBillingWorkspace() {
           unit_price: bi.unit_price || "0.00",
           discount_amount: "0.00",
           gst_rate: "0.00",
-          is_tax_inclusive: false,
+          is_tax_inclusive: true,
           is_tax_overridden: false,
           tax_override_reason: "",
         }))
@@ -163,34 +219,38 @@ function StandaloneBillingWorkspace() {
 
   // Authoritative backend GST calculation preview
   useEffect(() => {
+    let active = true;
+    setCalcResult(null);
+    setPreviewError("");
     const timer = setTimeout(async () => {
       try {
         const res = await apiFetch<BackendCalcResponse>("/gst/calculate/", {
           method: "POST",
           body: JSON.stringify({
             customer_state_code: selectedCustomer?.state_code || "27",
-            customer_gstin: useNewCustomer ? newCustomerGstin : selectedCustomer?.gstin || "",
+            customer_gstin: selectedCustomer?.gstin || "",
             explicit_place_of_supply: placeOfSupplyCode || undefined,
             invoice_date: invoiceDate,
             items: items.map((it) => ({
+              service: it.service || null,
               service_category: it.service_category || null,
               sac_code: it.sac_code || "",
               quantity: it.quantity || "1.00",
               unit_price: it.unit_price || "0.00",
               discount_amount: it.discount_amount || "0.00",
-              is_tax_inclusive: Boolean(it.is_tax_inclusive),
+              is_tax_inclusive: true,
               is_tax_overridden: Boolean(it.is_tax_overridden),
-              ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
+              ...(it.is_tax_overridden ? { gst_rate: it.gst_rate || "0.00" } : {}),
             })),
           }),
         });
-        setCalcResult(res);
-      } catch {
-        // Ignore transient preview errors while typing
+        if (active) setCalcResult(res);
+      } catch (err) {
+        if (active) setPreviewError((err as Error).message);
       }
     }, 200);
-    return () => clearTimeout(timer);
-  }, [items, placeOfSupplyCode, invoiceDate, customerId, useNewCustomer, newCustomerGstin, selectedCustomer]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [items, placeOfSupplyCode, invoiceDate, customerId, selectedCustomer]);
 
   // Keyboard shortcuts for fast reception billing
   useEffect(() => {
@@ -223,7 +283,7 @@ function StandaloneBillingWorkspace() {
         unit_price: "0.00",
         discount_amount: "0.00",
         gst_rate: "0.00",
-        is_tax_inclusive: false,
+        is_tax_inclusive: true,
         is_tax_overridden: false,
         tax_override_reason: "",
       },
@@ -236,8 +296,8 @@ function StandaloneBillingWorkspace() {
     setSelectedCategory(cat);
     setDraftServiceId(firstSvc ? String(firstSvc.id) : "");
     setDraftItemCode(firstSvc ? firstSvc.code : cat.code);
-    setDraftSacCode(firstSvc?.sac_code || cat.gst_summary?.sac_code || "");
-    setDraftGstRate(firstSvc?.default_gst_rate || cat.gst_summary?.gst_rate || "0.00");
+    setDraftSacCode(firstSvc?.gst_summary?.sac_code || firstSvc?.sac_code || cat.gst_summary?.sac_code || "");
+    setDraftGstRate(firstSvc?.gst_summary?.gst_rate || cat.gst_summary?.gst_rate || "0.00");
     setDraftDesc(firstSvc ? firstSvc.name : cat.name);
     setDraftQty("1.00");
     setDraftPrice(firstSvc ? firstSvc.base_price : cat.starting_price || "0.00");
@@ -249,8 +309,8 @@ function StandaloneBillingWorkspace() {
     const svc = (services?.results || []).find((s) => String(s.id) === svcIdStr);
     if (!svc) return;
     setDraftItemCode(svc.code);
-    setDraftSacCode(svc.sac_code || selectedCategory?.gst_summary?.sac_code || "");
-    setDraftGstRate(svc.default_gst_rate || selectedCategory?.gst_summary?.gst_rate || "0.00");
+    setDraftSacCode(svc.gst_summary?.sac_code || svc.sac_code || selectedCategory?.gst_summary?.sac_code || "");
+    setDraftGstRate(svc.gst_summary?.gst_rate || selectedCategory?.gst_summary?.gst_rate || "0.00");
     setDraftDesc(svc.name);
     setDraftPrice(svc.base_price || "0.00");
   };
@@ -269,7 +329,7 @@ function StandaloneBillingWorkspace() {
         unit_price: draftPrice || "0.00",
         discount_amount: draftDiscount || "0.00",
         gst_rate: draftGstRate || selectedCategory.gst_summary?.gst_rate || "0.00",
-        is_tax_inclusive: false,
+        is_tax_inclusive: true,
         is_tax_overridden: false,
         tax_override_reason: "",
       },
@@ -296,34 +356,37 @@ function StandaloneBillingWorkspace() {
       service: svc.id,
       service_category: svc.category ?? null,
       item_code: svc.code,
-      sac_code: svc.sac_code || cat?.gst_summary?.sac_code || "",
+      sac_code: svc.gst_summary?.sac_code || svc.sac_code || cat?.gst_summary?.sac_code || "",
       description: svc.name,
       unit_price: svc.base_price || "0.00",
-      gst_rate: svc.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+      gst_rate: svc.gst_summary?.gst_rate || cat?.gst_summary?.gst_rate || "0.00",
     });
   };
 
   const handleRowCategoryChange = (idx: number, catId: number | null) => {
     if (!catId) {
-      updateRow(idx, { service_category: null });
+      updateRow(idx, { service_category: null, service: null });
       return;
     }
     const cat = (categories?.results || []).find((c) => c.id === catId);
     const firstSvc = (services?.results || []).find((s) => s.category === catId);
     const current = items[idx];
+    const currentSvc = (services?.results || []).find((s) => s.id === current?.service);
+    const keepCurrentService = Boolean(currentSvc && currentSvc.category === catId);
     updateRow(idx, {
       service_category: catId,
-      ...(firstSvc && !current?.service
+      ...(firstSvc && !keepCurrentService
         ? {
             service: firstSvc.id,
             item_code: firstSvc.code,
             description: current?.description || firstSvc.name,
             unit_price: Number(current?.unit_price) > 0 ? current.unit_price : firstSvc.base_price,
-            sac_code: firstSvc.sac_code || cat?.gst_summary?.sac_code || "",
-            gst_rate: firstSvc.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+            sac_code: firstSvc.gst_summary?.sac_code || firstSvc.sac_code || cat?.gst_summary?.sac_code || "",
+            gst_rate: firstSvc.gst_summary?.gst_rate || cat?.gst_summary?.gst_rate || "0.00",
           }
         : {
-            sac_code: current?.sac_code || cat?.gst_summary?.sac_code || "",
+            service: keepCurrentService ? current?.service ?? null : null,
+            sac_code: cat?.gst_summary?.sac_code || current?.sac_code || "",
             gst_rate: cat?.gst_summary?.gst_rate || current?.gst_rate || "0.00",
             ...(Number(current?.unit_price) === 0 && cat?.starting_price
               ? { unit_price: cat.starting_price }
@@ -349,9 +412,9 @@ function StandaloneBillingWorkspace() {
         service: matchedService.id,
         service_category: matchedService.category ?? null,
         description: matchedService.name,
-        sac_code: matchedService.sac_code || cat?.gst_summary?.sac_code || "",
+        sac_code: matchedService.gst_summary?.sac_code || matchedService.sac_code || cat?.gst_summary?.sac_code || "",
         unit_price: matchedService.base_price || "0.00",
-        gst_rate: matchedService.default_gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+        gst_rate: matchedService.gst_summary?.gst_rate || cat?.gst_summary?.gst_rate || "0.00",
       });
       return;
     }
@@ -384,8 +447,8 @@ function StandaloneBillingWorkspace() {
       updateRow(idx, {
         item_code: rawCode,
         service_category: current?.service_category ?? matchedBySac.category ?? null,
-        sac_code: matchedBySac.sac_code || normalized,
-        gst_rate: matchedBySac.default_gst_rate || "0.00",
+        sac_code: matchedBySac.gst_summary?.sac_code || matchedBySac.sac_code || normalized,
+        gst_rate: matchedBySac.gst_summary?.gst_rate || "0.00",
       });
       return;
     }
@@ -399,16 +462,25 @@ function StandaloneBillingWorkspace() {
 
   const submitInvoice = async (issueImmediately: boolean) => {
     if (saving) return;
-    if (!useNewCustomer && !customerId) {
-      setError("Please select a customer or enter new customer details.");
+    if (!customerId) {
+      setError("Please select a customer or click + Add Customer.");
+      return;
+    }
+    if (
+      !calcResult ||
+      !Array.isArray(calcResult.lines) ||
+      calcResult.lines.some((line, index) => line.gst_rule_missing && !items[index]?.is_tax_overridden)
+    ) {
+      setError(previewError || "Wait for a valid GST calculation and resolve any missing GST rules before saving.");
       return;
     }
     setError("");
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
+        customer: Number(customerId),
         invoice_date: invoiceDate,
-        place_of_supply_state_code: placeOfSupplyCode,
+        ...(placeOfSupplyCode ? { place_of_supply_state_code: placeOfSupplyCode } : {}),
         advance_received: advanceReceived || "0.00",
         notes,
         ...(linkedBooking ? { booking: linkedBooking.id } : {}),
@@ -421,26 +493,13 @@ function StandaloneBillingWorkspace() {
           quantity: it.quantity,
           unit_price: it.unit_price,
           discount_amount: it.discount_amount,
-          is_tax_inclusive: it.is_tax_inclusive,
+          is_tax_inclusive: true,
           is_tax_overridden: Boolean(it.is_tax_overridden),
           tax_override_reason: it.tax_override_reason || "",
           supply_confirmation_reason: it.supply_confirmation_reason || "",
           ...(it.is_tax_overridden ? { gst_rate: it.gst_rate } : {}),
         })),
       };
-
-      if (useNewCustomer) {
-        payload.new_customer = {
-          name: newCustomerName,
-          mobile: newCustomerMobile,
-          gstin: newCustomerGstin,
-          state: "Maharashtra",
-          state_code: "27",
-          customer_type: newCustomerGstin ? "BUSINESS" : "INDIVIDUAL",
-        };
-      } else {
-        payload.customer = Number(customerId);
-      }
 
       const draft = await apiFetch<Invoice>("/invoices/", {
         method: "POST",
@@ -449,7 +508,7 @@ function StandaloneBillingWorkspace() {
       if (issueImmediately) {
         await apiFetch<Invoice>(`/invoices/${draft.id}/issue/`, { method: "POST" });
       }
-      navigate(`/invoices/${draft.id}`);
+      navigate(`/invoices/${draft.id}?lang=${invoiceLang}${issueImmediately ? "&created=1" : ""}`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -460,6 +519,17 @@ function StandaloneBillingWorkspace() {
   const itcWarnings = Array.from(
     new Set(
       (calcResult?.lines || [])
+        .filter((_, idx) => {
+          const it = items[idx];
+          return Boolean(
+            it &&
+              (it.service_category ||
+                it.service ||
+                it.sac_code ||
+                it.description.trim() ||
+                Number(it.unit_price) > 0)
+          );
+        })
         .map((l) => l.itc_warning_message)
         .filter((msg) => Boolean(msg))
     )
@@ -527,6 +597,12 @@ function StandaloneBillingWorkspace() {
         </div>
       )}
 
+      {previewError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+          {previewError}
+        </div>
+      )}
+
       {itcWarnings.length > 0 && (
         <div className="ds-card border-[var(--accent-primary)]/30 bg-[var(--accent-soft)]/50 p-4 flex items-start gap-2.5 text-xs text-[var(--text-primary)]">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[var(--accent-primary)]" />
@@ -544,54 +620,32 @@ function StandaloneBillingWorkspace() {
           <FormSection
             stepNumber={1}
             title="Customer Details"
-            description="Select an existing guest or register a new billing customer."
+            description="Search an existing guest or add a new billing customer permanently."
             action={
-              <SecondaryButton
-                size="sm"
-                onClick={() => setUseNewCustomer((v) => !v)}
-              >
-                {useNewCustomer ? "Select Existing Customer" : "+ New Customer"}
+              <SecondaryButton size="sm" onClick={() => setShowAddCustomer(true)}>
+                <UserPlus className="h-3.5 w-3.5" /> + Add Customer
               </SecondaryButton>
             }
           >
-            {useNewCustomer ? (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <input
-                  type="text"
-                  placeholder="Customer Name"
-                  value={newCustomerName}
-                  onChange={(e) => setNewCustomerName(e.target.value)}
-                  className="ds-input"
-                />
-                <input
-                  type="text"
-                  placeholder="Mobile Number"
-                  value={newCustomerMobile}
-                  onChange={(e) => setNewCustomerMobile(e.target.value)}
-                  className="ds-input"
-                />
-                <input
-                  type="text"
-                  placeholder="Customer GSTIN (Optional)"
-                  value={newCustomerGstin}
-                  onChange={(e) => setNewCustomerGstin(e.target.value.toUpperCase())}
-                  className="ds-input"
-                />
-              </div>
-            ) : (
-              <select
+            <div className="space-y-1.5">
+              <SearchableSelect
+                options={customerOptions}
                 value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                className="ds-input"
-              >
-                <option value="">-- Select Customer --</option>
-                {customers?.results.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.mobile})
-                  </option>
-                ))}
-              </select>
-            )}
+                onChange={setCustomerId}
+                placeholder="-- Search or Select Customer --"
+                searchPlaceholder="Search by name, mobile, or GSTIN..."
+                emptyText="No customer found. Click + Add Customer above."
+                ariaLabel="Search Customer"
+              />
+              {selectedCustomer && (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Selected: <strong className="text-[var(--text-primary)]">{selectedCustomer.name}</strong> · {selectedCustomer.mobile}
+                  {selectedCustomer.alternate_mobile ? ` / ${selectedCustomer.alternate_mobile}` : ""}
+                  {selectedCustomer.gstin ? ` · GSTIN ${selectedCustomer.gstin}` : ""}
+                  {selectedCustomer.address ? ` · ${selectedCustomer.address}` : ""}
+                </p>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
               <div>
@@ -607,15 +661,13 @@ function StandaloneBillingWorkspace() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                  Place of Supply State Code
+                  Place of Supply
                 </label>
-                <input
-                  type="text"
-                  maxLength={2}
-                  value={placeOfSupplyCode}
-                  onChange={(e) => setPlaceOfSupplyCode(e.target.value)}
-                  className="ds-input"
-                />
+                <select aria-label="Place of Supply" value={placeOfSupplyCode}
+                  onChange={(e) => setPlaceOfSupplyCode(e.target.value)} className="ds-input">
+                  <option value="">Automatic from GST rule</option>
+                  {Object.entries(gstStates).map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+                </select>
               </div>
             </div>
           </FormSection>
@@ -701,7 +753,7 @@ function StandaloneBillingWorkspace() {
                     min="0"
                     value={draftPrice}
                     onChange={(e) => setDraftPrice(e.target.value)}
-                    placeholder="Unit Price (₹)"
+                    placeholder="Unit Price (Incl. GST ₹)"
                     className="ds-input"
                   />
                   <input
@@ -726,17 +778,24 @@ function StandaloneBillingWorkspace() {
           <FormSection
             stepNumber={3}
             title="Service Details & Line Items"
-            description="Review line items, quantities, discounts, and GST overrides."
+            description="Configured prices are GST-inclusive. Tax is extracted automatically by the backend."
             action={
-              <SecondaryButton size="sm" onClick={addEmptyRow}>
-                <Plus className="h-3.5 w-3.5" /> Add Custom Line
-              </SecondaryButton>
+              <div className="flex flex-wrap items-center gap-2">
+                {canOverrideTax && (
+                  <SecondaryButton size="sm" onClick={() => setAddItemRowIdx(items.length - 1)}>
+                    <Plus className="h-3.5 w-3.5" /> + Add Item
+                  </SecondaryButton>
+                )}
+                <SecondaryButton size="sm" onClick={addEmptyRow}>
+                  <Plus className="h-3.5 w-3.5" /> Add Item Row
+                </SecondaryButton>
+              </div>
             }
           >
             <datalist id="billing-item-codes">
               {(services?.results || []).map((s) => (
                 <option key={`svc-${s.id}`} value={s.code}>
-                  {s.name} (₹{s.base_price}, GST {s.default_gst_rate || "0"}%)
+                  {s.name} (₹{s.base_price}, GST {s.gst_summary?.gst_rate ?? s.default_gst_rate ?? "0"}%)
                 </option>
               ))}
               {Array.from(
@@ -768,23 +827,17 @@ function StandaloneBillingWorkspace() {
                         onChange={(e) => handleRowItemCodeChange(idx, e.target.value)}
                         className="md:col-span-2 ds-input py-1.5 text-xs font-mono"
                       />
-                      <select
-                        value={it.service || ""}
-                        onChange={(e) =>
-                          handleRowServiceChange(
-                            idx,
-                            e.target.value ? Number(e.target.value) : null
-                          )
-                        }
-                        className="md:col-span-3 ds-input py-1.5 text-xs"
-                      >
-                        <option value="">-- Select Service --</option>
-                        {(services?.results || []).map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} (₹{s.base_price})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="md:col-span-3">
+                        <SearchableSelect
+                          options={serviceOptions}
+                          value={it.service ? String(it.service) : ""}
+                          onChange={(val) => handleRowServiceChange(idx, val ? Number(val) : null)}
+                          placeholder="-- Search Item --"
+                          searchPlaceholder="Search item, Marathi name, code..."
+                          emptyText={canOverrideTax ? "Not found. Click + Add Item above." : "No item found."}
+                          ariaLabel={`Search item for row ${idx + 1}`}
+                        />
+                      </div>
                       <select
                         value={it.service_category || ""}
                         onChange={(e) =>
@@ -836,21 +889,42 @@ function StandaloneBillingWorkspace() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between text-xs text-[var(--text-secondary)] gap-2 pt-1">
-                      <div>
-                        Taxable:{" "}
-                        <strong className="text-[var(--text-primary)]">
-                          ₹{lineCalc?.taxable_value || "0.00"}
-                        </strong>{" "}
-                        &bull; GST:{" "}
-                        <strong className="text-[var(--text-primary)]">
-                          {lineCalc?.gst_rate || "0.00"}%
-                        </strong>{" "}
-                        &bull; CGST: ₹{lineCalc?.cgst_amount || "0.00"} &bull; SGST: ₹
-                        {lineCalc?.sgst_amount || "0.00"} &bull; IGST: ₹
-                        {lineCalc?.igst_amount || "0.00"} &bull; Total:{" "}
-                        <strong className="text-[var(--accent-primary)]">
-                          ₹{lineCalc?.line_total || "0.00"}
-                        </strong>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] px-2 py-0.5 text-[10px] font-semibold">
+                          GST Inclusive
+                        </span>
+                        <span>
+                          Taxable:{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            ₹{lineCalc?.taxable_value || "0.00"}
+                          </strong>
+                        </span>
+                        <span>&bull;</span>
+                        <span>
+                          GST:{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {lineCalc?.gst_rule_missing && !it.is_tax_overridden
+                              ? "Pending"
+                              : `${lineCalc?.gst_rate || "0.00"}%`}
+                          </strong>
+                        </span>
+                        <span>&bull;</span>
+                        <span>CGST: ₹{lineCalc?.cgst_amount || "0.00"}</span>
+                        <span>&bull;</span>
+                        <span>SGST: ₹{lineCalc?.sgst_amount || "0.00"}</span>
+                        {Number(lineCalc?.igst_amount || 0) > 0 && (
+                          <>
+                            <span>&bull;</span>
+                            <span>IGST: ₹{lineCalc?.igst_amount || "0.00"}</span>
+                          </>
+                        )}
+                        <span>&bull;</span>
+                        <span>
+                          Final:{" "}
+                          <strong className="text-[var(--accent-primary)]">
+                            ₹{lineCalc?.line_total || "0.00"}
+                          </strong>
+                        </span>
                       </div>
                       <div className="flex items-center gap-3">
                         <label className="inline-flex items-center gap-1.5">
@@ -864,27 +938,31 @@ function StandaloneBillingWorkspace() {
                             className="w-20 ds-input py-1 px-2 text-xs"
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(it.is_tax_overridden)}
-                            onChange={(e) =>
-                              updateRow(idx, { is_tax_overridden: e.target.checked })
-                            }
-                            className="rounded accent-[var(--accent-primary)]"
-                          />
-                          <span>Override Tax (Auth)</span>
-                        </label>
+                        {canOverrideTax && (
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(it.is_tax_overridden)}
+                              onChange={(e) =>
+                                updateRow(idx, { is_tax_overridden: e.target.checked })
+                              }
+                              className="rounded accent-[var(--accent-primary)]"
+                            />
+                            <span>Override Tax (Admin)</span>
+                          </label>
+                        )}
                       </div>
                     </div>
-                    {lineCalc?.gst_rule_missing && <p role="alert" className="text-sm text-amber-700">No approved GST rule applies. Select a configured service or ask an administrator to review the GST master before billing.</p>}
+                    {lineCalc?.gst_rule_missing && (it.service_category || it.service || it.sac_code || it.description.trim()) && <p role="alert" className="text-sm text-amber-700">No approved GST rule applies. Select a configured service or ask an administrator to review the GST master before billing.</p>}
 
-                    <label className="field-label">
-                      Supply classification reason (conditional packages only)
-                      <input className="ds-input" maxLength={255} value={it.supply_confirmation_reason || ""}
-                        onChange={e => updateRow(idx, { supply_confirmation_reason: e.target.value })}
-                        placeholder="Manager’s reviewed classification and basis" />
-                    </label>
+                    {lineCalc?.requires_supply_confirmation && (
+                      <label className="field-label">
+                        Supply classification reason (required for this package)
+                        <input className="ds-input" maxLength={255} value={it.supply_confirmation_reason || ""}
+                          onChange={e => updateRow(idx, { supply_confirmation_reason: e.target.value })}
+                          placeholder="Manager’s reviewed classification and basis" />
+                      </label>
+                    )}
                     {it.is_tax_overridden && (
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-1">
                         <input
@@ -935,14 +1013,71 @@ function StandaloneBillingWorkspace() {
           sgstAmount={calcResult?.summary?.sgst_amount || "0.00"}
           igstAmount={calcResult?.summary?.igst_amount || "0.00"}
           grandTotal={calcResult?.summary?.grand_total || "0.00"}
+          roundOff={calcResult?.summary?.round_off_amount}
+          gstReady={Boolean(
+            calcResult &&
+              Array.isArray(calcResult.lines) &&
+              calcResult.lines.every((line, index) => !line.gst_rule_missing || items[index]?.is_tax_overridden)
+          )}
           advanceReceived={advanceReceived}
           onAdvanceChange={setAdvanceReceived}
           balanceDue={balanceDue}
           saving={saving}
+          invoiceLang={invoiceLang}
+          onInvoiceLangChange={setInvoiceLang}
           onIssue={() => submitInvoice(true)}
           onSaveDraft={() => submitInvoice(false)}
         />
       </div>
+
+      <QuickAddCustomerModal
+        open={showAddCustomer}
+        onClose={() => setShowAddCustomer(false)}
+        onCreated={(cust) => {
+          setAddedCustomers((prev) => [cust, ...prev.filter((c) => c.id !== cust.id)]);
+          setCustomerId(String(cust.id));
+        }}
+      />
+
+      <QuickAddItemModal
+        open={addItemRowIdx !== null}
+        onClose={() => setAddItemRowIdx(null)}
+        onCreated={(svc) => {
+          setAddedServices((prev) => [svc, ...prev.filter((s) => s.id !== svc.id)]);
+          const targetIdx = addItemRowIdx;
+          const cat = (categories?.results || []).find((c) => c.id === svc.category);
+          if (targetIdx !== null && targetIdx >= 0 && targetIdx < items.length) {
+            updateRow(targetIdx, {
+              service: svc.id,
+              service_category: svc.category ?? null,
+              item_code: svc.code,
+              sac_code: svc.gst_summary?.sac_code || svc.sac_code || cat?.gst_summary?.sac_code || "",
+              description: svc.name,
+              unit_price: svc.base_price || "0.00",
+              gst_rate: svc.gst_summary?.gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+            });
+          } else {
+            setItems((prev) => [
+              ...prev,
+              {
+                service: svc.id,
+                service_category: svc.category ?? null,
+                item_code: svc.code,
+                sac_code: svc.gst_summary?.sac_code || svc.sac_code || cat?.gst_summary?.sac_code || "",
+                description: svc.name,
+                quantity: "1.00",
+                unit_price: svc.base_price || "0.00",
+                discount_amount: "0.00",
+                gst_rate: svc.gst_summary?.gst_rate || cat?.gst_summary?.gst_rate || "0.00",
+                is_tax_inclusive: true,
+                is_tax_overridden: false,
+                tax_override_reason: "",
+              },
+            ]);
+          }
+          setAddItemRowIdx(null);
+        }}
+      />
     </div>
   );
 }

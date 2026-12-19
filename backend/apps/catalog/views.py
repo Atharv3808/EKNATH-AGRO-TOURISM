@@ -5,8 +5,10 @@ from django.utils.dateparse import parse_date
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
+from django.db.models.deletion import ProtectedError
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -97,12 +99,41 @@ class ServiceViewSet(viewsets.ModelViewSet):
     serializer_class = ServiceSerializer
     permission_classes = [ReadAllStaffWriteManagerOrAbove]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["category", "unit", "is_active", "itc_eligible"]
-    search_fields = ["name", "code", "sac_code", "description"]
+    filterset_fields = ["category", "unit", "is_active", "itc_eligible", "is_addon"]
+    search_fields = ["name", "name_mr", "code", "sac_code", "description"]
     ordering_fields = ["id", "name", "base_price"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        parent_cat = (self.request.query_params.get("parent_category") or "").strip().upper()
+        if parent_cat:
+            qs = qs.filter(parent_category_codes__icontains=parent_cat)
+        return qs
+
+    def _sync_service_tax_defaults(self, service: Service):
+        rule = find_applicable_approved_rule(
+            service_category_id=service.category_id,
+            sac_code=service.sac_code,
+            unit_price=service.base_price,
+            as_of_date=timezone.localdate(),
+        )
+        if rule:
+            fields = []
+            if service.default_gst_rate != rule.gst_rate:
+                service.default_gst_rate = rule.gst_rate
+                fields.append("default_gst_rate")
+            if not service.sac_code and rule.configuration.sac_code:
+                service.sac_code = rule.configuration.sac_code
+                fields.append("sac_code")
+            if service.itc_eligible != rule.itc_eligible:
+                service.itc_eligible = rule.itc_eligible
+                fields.append("itc_eligible")
+            if fields:
+                service.save(update_fields=[*fields, "updated_at"])
 
     def perform_create(self, serializer):
         service = serializer.save()
+        self._sync_service_tax_defaults(service)
         log_audit_event(
             user=self.request.user,
             action="CREATE",
@@ -114,6 +145,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         service = serializer.save()
+        self._sync_service_tax_defaults(service)
         log_audit_event(
             user=self.request.user,
             action="UPDATE",
@@ -122,6 +154,15 @@ class ServiceViewSet(viewsets.ModelViewSet):
             object_repr=str(service),
             request=self.request,
         )
+
+    def perform_destroy(self, instance):
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise ValidationError(
+                "This item is already used in bookings or invoices and cannot be deleted. "
+                "Deactivate it instead to hide it from new entries while preserving history."
+            )
 
 
 class ResourceViewSet(viewsets.ModelViewSet):
@@ -222,10 +263,19 @@ class ServiceLookupView(APIView):
             unit_price=unit_price,
             as_of_date=inv_date,
         )
+        qty_raw = request.query_params.get("quantity")
+        try:
+            qty = Decimal(qty_raw) if qty_raw is not None else Decimal("1.00")
+            if qty <= 0:
+                qty = Decimal("1.00")
+        except (InvalidOperation, TypeError):
+            qty = Decimal("1.00")
+
         calc = calculate_line_gst(
-            quantity=Decimal("1.00"),
+            quantity=qty,
             unit_price=unit_price,
             gst_rate=svc.default_gst_rate if rule is None else None,
+            is_tax_inclusive=True,
             business_state_code=biz_state,
             customer_state_code=cust_state,
             sac_code=svc.sac_code,
@@ -236,19 +286,32 @@ class ServiceLookupView(APIView):
             {
                 "id": svc.id,
                 "code": svc.code,
+                "item_code": svc.code,
                 "name": svc.name,
+                "service_name": svc.name,
                 "description": svc.description,
                 "category": svc.category_id,
                 "category_name": svc.category.name,
+                "gst_category_code": calc.gst_category_code or svc.category.code,
+                "gst_category_name": calc.gst_category_name or svc.category.name,
                 "unit": svc.unit,
                 "default_price": str(svc.base_price),
+                "is_tax_inclusive": True,
+                "inclusive_amount": str(calc.inclusive_amount),
+                "taxable_value": str(calc.taxable_value),
                 "sac_code": calc.sac_code or svc.sac_code,
                 "gst_rate": str(calc.gst_rate),
                 "cgst_rate": str(calc.cgst_rate),
+                "cgst_amount": str(calc.cgst_amount),
                 "sgst_rate": str(calc.sgst_rate),
+                "sgst_amount": str(calc.sgst_amount),
                 "igst_rate": str(calc.igst_rate),
+                "igst_amount": str(calc.igst_amount),
+                "total_tax": str(calc.total_tax),
+                "line_total": str(calc.line_total),
                 "itc_eligible": calc.itc_eligible,
                 "rule_version_id": calc.rule_version_id,
+                "gst_rule_missing": rule is None,
             }
         )
 

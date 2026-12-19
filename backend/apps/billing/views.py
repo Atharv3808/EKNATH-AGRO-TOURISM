@@ -23,6 +23,7 @@ from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule
 from .booking_conversion import booking_item_service, calculate_booking_lines, serialize_booking_lines
 from .models import Invoice, InvoiceItem, InvoiceStatus, InvoiceTemplateConfig, InvoiceType
 from .pdf import generate_invoice_pdf_bytes
+from .tax_adjustments import TaxAdjustmentInput, adjustment_options, apply_tax_adjustment
 from .serializers import (
     FromBookingSerializer,
     InvoiceCancelSerializer,
@@ -90,9 +91,23 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         cancelled = cancel_invoice(invoice, request.user, serializer.validated_data["cancellation_reason"])
         return Response(self.get_serializer(cancelled).data)
 
+    @action(detail=True, methods=["get", "post"], url_path="apply-gst", permission_classes=[IsManagerOrAbove])
+    def apply_gst(self, request, pk=None):
+        invoice = self.get_object()
+        if request.method == "GET":
+            pos = request.query_params.get("place_of_supply_state_code") or invoice.place_of_supply_state_code
+            return Response({"place_of_supply_state_code": pos, "lines": adjustment_options(invoice, pos)})
+        serializer = TaxAdjustmentInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        note = apply_tax_adjustment(invoice.id, request.user, data["place_of_supply_state_code"], data["lines"])
+        return Response(self.get_serializer(note).data, status=status.HTTP_201_CREATED)
+
     @action(detail=True, methods=["post"], url_path="duplicate")
     def duplicate(self, request, pk=None):
         invoice = self.get_object()
+        if invoice.items.filter(tax_adjustment_for__isnull=False).exists():
+            raise ValidationError("Tax adjustment notes cannot be duplicated.")
         dup = duplicate_invoice_as_draft(invoice, request.user)
         return Response(self.get_serializer(dup).data, status=status.HTTP_201_CREATED)
 
@@ -113,7 +128,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
         return self._create_note(request, parent, InvoiceType.DEBIT_NOTE)
 
     def _create_note(self, request, parent: Invoice, note_type: str):
-        data = dict(request.data)
+        data = request.data.copy()
         data["customer"] = parent.customer_id
         data["booking"] = parent.booking_id
         data["parent_invoice"] = parent.id
@@ -127,7 +142,10 @@ class InvoiceViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["get"], url_path="pdf")
     def pdf(self, request, pk=None):
         invoice = self.get_object()
-        pdf_bytes = generate_invoice_pdf_bytes(invoice)
+        lang = (request.query_params.get("lang") or "en").lower()
+        if lang not in ("en", "mr"):
+            lang = "en"
+        pdf_bytes = generate_invoice_pdf_bytes(invoice, lang=lang)
         filename = (invoice.invoice_number or invoice.draft_reference).replace("/", "_")
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = f'inline; filename="{filename}.pdf"'
@@ -273,6 +291,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
                     item_code=service.code if service else "",
                     sac_code=calc.sac_code, quantity=b_item.quantity,
                     unit_price=b_item.unit_price, discount_amount=b_item.discount_amount,
+                    is_tax_inclusive=True,
                     taxable_value=calc.taxable_value, gst_rate=calc.gst_rate,
                     cgst_rate=calc.cgst_rate, cgst_amount=calc.cgst_amount,
                     sgst_rate=calc.sgst_rate, sgst_amount=calc.sgst_amount,

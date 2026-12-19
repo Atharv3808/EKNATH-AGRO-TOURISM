@@ -47,20 +47,21 @@ def test_resource_booking_uses_linked_service_for_gst(billing_env):
     preview = client.get(reverse("invoice-booking-preview"), {"booking_id": booking.id})
     assert preview.status_code == 200
     assert not preview.data["items"][0]["gst_rule_missing"]
-    assert Decimal(preview.data["items"][0]["line_total"]) == Decimal("4200.00")
+    assert Decimal(preview.data["items"][0]["line_total"]) == Decimal("4000.00")
     response = client.post(reverse("invoice-from-booking"), {"booking_id": booking.id, "booking_item_ids": [item.id]}, format="json")
     assert response.status_code == status.HTTP_201_CREATED, response.data
-    assert Decimal(response.data["cgst_amount"]) == Decimal("100.00")
-    assert Decimal(response.data["sgst_amount"]) == Decimal("100.00")
-    assert Decimal(response.data["grand_total"]) == Decimal("4200.00")
+    assert Decimal(response.data["taxable_amount"]) == Decimal("3809.52")
+    assert Decimal(response.data["cgst_amount"]) == Decimal("95.24")
+    assert Decimal(response.data["sgst_amount"]) == Decimal("95.24")
+    assert Decimal(response.data["grand_total"]) == Decimal("4000.00")
     assert response.data["items"][0]["service"] == billing_env["svc"].id
     issued = client.post(reverse("invoice-issue", args=[response.data["id"]]))
     assert issued.status_code == 200
     from apps.reports.services import build_gst_report
     invoice_date = date.fromisoformat(issued.data["invoice_date"])
     report = build_gst_report(invoice_date, invoice_date)
-    assert Decimal(report["summary"]["cgst_total"]) == Decimal("100.00")
-    assert Decimal(report["summary"]["sgst_total"]) == Decimal("100.00")
+    assert Decimal(report["summary"]["cgst_total"]) == Decimal("95.24")
+    assert Decimal(report["summary"]["sgst_total"]) == Decimal("95.24")
 
 
 @pytest.fixture
@@ -134,12 +135,12 @@ def test_invoice_lifecycle_numbering_snapshot_pdf_and_credit_note(billing_env):
     assert res.status_code == status.HTTP_201_CREATED
     inv_id = res.data["id"]
     assert res.data["status"] == "DRAFT"
-    assert Decimal(res.data["taxable_amount"]) == Decimal("8000.00")
-    assert Decimal(res.data["cgst_amount"]) == Decimal("200.00")
-    assert Decimal(res.data["sgst_amount"]) == Decimal("200.00")
-    assert Decimal(res.data["grand_total"]) == Decimal("8400.00")
-    assert Decimal(res.data["balance_due"]) == Decimal("6400.00")
-    assert "Rupees Eight Thousand Four Hundred Only" in res.data["amount_in_words"]
+    assert Decimal(res.data["taxable_amount"]) == Decimal("7619.05")
+    assert Decimal(res.data["cgst_amount"]) == Decimal("190.48")
+    assert Decimal(res.data["sgst_amount"]) == Decimal("190.47")
+    assert Decimal(res.data["grand_total"]) == Decimal("8000.00")
+    assert Decimal(res.data["balance_due"]) == Decimal("6000.00")
+    assert "Rupees Eight Thousand Only" in res.data["amount_in_words"]
 
     # Issue invoice -> sequential number + tax snapshot
     issue_res = client.post(reverse("invoice-issue", args=[inv_id]))
@@ -471,3 +472,120 @@ def test_gst_report_deducts_credit_notes(billing_env):
     assert Decimal(summary["taxable_sales"]) == Decimal("900")
     assert Decimal(summary["cgst_total"]) == Decimal("22.50")
     assert Decimal(summary["grand_total"]) == Decimal("945")
+
+
+@pytest.mark.django_db
+def test_standalone_invoice_persists_interstate_gst_and_snapshot(billing_env):
+    from apps.gst.models import PlaceOfSupplyRule
+
+    cfg = billing_env["cfg"]
+    cfg.place_of_supply_rule = PlaceOfSupplyRule.RECIPIENT_LOCATION
+    cfg.save(update_fields=["place_of_supply_rule"])
+    customer = billing_env["customer"]
+    customer.state_code = "29"
+    customer.state = "Karnataka"
+    customer.gstin = "29ABCDE1234F1Z5"
+    customer.save()
+    client = APIClient()
+    client.force_authenticate(user=billing_env["staff"])
+    response = client.post(reverse("invoice-list"), {
+        "customer": customer.id,
+        "invoice_date": "2026-06-01",
+        "items": [{"service": billing_env["svc"].id, "description": "Stay",
+                   "quantity": "1", "unit_price": "4000"}],
+    }, format="json")
+    assert response.status_code == 201, response.data
+    assert response.data["place_of_supply_state_code"] == "29"
+    assert response.data["place_of_supply_state"] == "Karnataka"
+    assert response.data["supply_type"] == "INTER_STATE"
+    assert Decimal(response.data["taxable_amount"]) == Decimal("3809.52")
+    assert Decimal(response.data["igst_amount"]) == Decimal("190.48")
+    assert Decimal(response.data["cgst_amount"]) == 0
+    assert Decimal(response.data["grand_total"]) == Decimal("4000.00")
+    issued = client.post(reverse("invoice-issue", args=[response.data["id"]]))
+    assert issued.status_code == 200
+    assert issued.data["tax_snapshot"]["place_of_supply_state_code"] == "29"
+    assert issued.data["tax_snapshot"]["supply_type"] == "INTER_STATE"
+
+
+@pytest.mark.django_db
+def test_draft_tax_changes_require_lines_and_explicit_pos_is_saved(billing_env):
+    client = APIClient()
+    client.force_authenticate(user=billing_env["staff"])
+    response = client.post(reverse("invoice-list"), {
+        "customer": billing_env["customer"].id,
+        "invoice_date": "2026-06-01",
+        "place_of_supply_state_code": "29",
+        "items": [{"service": billing_env["svc"].id, "description": "Stay",
+                   "quantity": "1", "unit_price": "4000"}],
+    }, format="json")
+    assert response.status_code == 201, response.data
+    assert response.data["place_of_supply_state"] == "Karnataka"
+    assert Decimal(response.data["igst_amount"]) == Decimal("190.48")
+    assert Decimal(response.data["grand_total"]) == Decimal("4000.00")
+    patched = client.patch(reverse("invoice-detail", args=[response.data["id"]]),
+                           {"place_of_supply_state_code": "27"}, format="json")
+    assert patched.status_code == 400
+
+
+@pytest.mark.django_db
+def test_preview_and_invoice_rounding_match(billing_env):
+    client = APIClient()
+    client.force_authenticate(user=billing_env["staff"])
+    line = {"service_category": billing_env["svc"].category_id, "quantity": "1",
+            "unit_price": "4000.00", "discount_amount": "0.50"}
+    preview = client.post(reverse("gst-calculate"), {
+        "invoice_date": "2026-06-01", "items": [line],
+    }, format="json")
+    assert preview.status_code == 200, preview.data
+    invoice = client.post(reverse("invoice-list"), {
+        "customer": billing_env["customer"].id, "invoice_date": "2026-06-01",
+        "items": [{**line, "description": "Stay"}],
+    }, format="json")
+    assert invoice.status_code == 201, invoice.data
+    assert Decimal(preview.data["summary"]["grand_total"]) == Decimal(invoice.data["grand_total"])
+    assert Decimal(preview.data["summary"]["round_off_amount"]) == Decimal(invoice.data["round_off_amount"])
+
+
+@pytest.mark.django_db
+def test_apply_missing_gst_issues_linked_tax_only_note_once(billing_env):
+    from apps.billing.models import Invoice, InvoiceItem
+    from apps.billing.services import generate_draft_reference, issue_invoice
+    from apps.reports.services import build_gst_report
+
+    invoice = Invoice.objects.create(draft_reference=generate_draft_reference(),
+        financial_year=billing_env["fy"], customer=billing_env["customer"], invoice_date=date(2026, 6, 1))
+    item = InvoiceItem.objects.create(invoice=invoice, service=billing_env["svc"],
+        service_category=billing_env["svc"].category, description="Stay", quantity=1,
+        unit_price=4000, taxable_value=4000, line_total=4000, is_tax_inclusive=False)
+    invoice = issue_invoice(invoice, billing_env["manager"])
+    client = APIClient()
+    url = reverse("invoice-apply-gst", args=[invoice.id])
+    client.force_authenticate(user=billing_env["staff"])
+    assert client.get(url).status_code == 403
+    client.force_authenticate(user=billing_env["manager"])
+    preview = client.get(url)
+    assert preview.status_code == 200, preview.data
+    row = preview.data["lines"][0]
+    assert row["suggested_rule_id"] == billing_env["rule"].id
+    payload = {"place_of_supply_state_code": "27", "lines": {str(item.id): billing_env["rule"].id}}
+    response = client.post(url, payload, format="json")
+    assert response.status_code == 201, response.data
+    assert response.data["invoice_type"] == "DEBIT_NOTE"
+    assert response.data["status"] == "ISSUED"
+    assert response.data["parent_invoice"] == invoice.id
+    assert Decimal(response.data["taxable_amount"]) == 0
+    assert Decimal(response.data["cgst_amount"]) == 100
+    assert Decimal(response.data["sgst_amount"]) == 100
+    assert Decimal(response.data["grand_total"]) == 200
+    invoice.refresh_from_db()
+    assert invoice.grand_total == 4000
+    assert invoice.cgst_amount == 0
+    assert client.get(reverse("invoice-detail", args=[invoice.id])).data["gst_adjustment_available"] is False
+    assert client.post(reverse("invoice-cancel", args=[invoice.id]), {"cancellation_reason": "Test cancellation"}, format="json").status_code == 400
+    report = build_gst_report(date(2026, 4, 1), date(2027, 3, 31))
+    assert Decimal(report["summary"]["taxable_sales"]) == 4000
+    assert Decimal(report["summary"]["cgst_total"]) == 100
+    assert not next(row for row in report["invoice_wise_breakdown"] if row["id"] == invoice.id)["gst_review_required"]
+    assert client.post(url, payload, format="json").status_code == 400
+    assert client.post(reverse("invoice-duplicate", args=[response.data["id"]])).status_code == 400

@@ -90,12 +90,16 @@ def test_seed_gst_categories_and_comprehensive_billing_scenarios():
         format="json",
     )
     assert calc_res.status_code == status.HTTP_200_OK
-    assert Decimal(calc_res.data["lines"][0]["cgst_amount"]) == Decimal("125.00")
-    assert Decimal(calc_res.data["lines"][0]["sgst_amount"]) == Decimal("125.00")
+    assert Decimal(calc_res.data["lines"][0]["taxable_value"]) == Decimal("4761.90")
+    assert Decimal(calc_res.data["lines"][0]["cgst_amount"]) == Decimal("119.05")
+    assert Decimal(calc_res.data["lines"][0]["sgst_amount"]) == Decimal("119.05")
+    assert Decimal(calc_res.data["lines"][0]["line_total"]) == Decimal("5000.00")
     assert calc_res.data["lines"][0]["itc_warning_message"] != ""
-    assert Decimal(calc_res.data["lines"][2]["cgst_amount"]) == Decimal("900.00")
-    assert Decimal(calc_res.data["summary"]["taxable_amount"]) == Decimal("17000.00")
-    assert Decimal(calc_res.data["summary"]["grand_total"]) == Decimal("19150.00")
+    assert Decimal(calc_res.data["lines"][2]["taxable_value"]) == Decimal("8474.58")
+    assert Decimal(calc_res.data["lines"][2]["cgst_amount"]) == Decimal("762.71")
+    assert Decimal(calc_res.data["lines"][2]["sgst_amount"]) == Decimal("762.71")
+    assert Decimal(calc_res.data["lines"][2]["line_total"]) == Decimal("10000.00")
+    assert Decimal(calc_res.data["summary"]["grand_total"]) == Decimal("17000.00")
 
     # Accommodation at 7500 vs above 7500
     thresh_res = client.post(
@@ -140,9 +144,9 @@ def test_seed_gst_categories_and_comprehensive_billing_scenarios():
         format="json",
     )
     assert inv_res.status_code == status.HTTP_201_CREATED
-    assert Decimal(inv_res.data["taxable_amount"]) == Decimal("9000.00")
-    assert Decimal(inv_res.data["igst_amount"]) == Decimal("1620.00")
-    assert Decimal(inv_res.data["grand_total"]) == Decimal("10620.00")
+    assert Decimal(inv_res.data["taxable_amount"]) == Decimal("7627.12")
+    assert Decimal(inv_res.data["igst_amount"]) == Decimal("1372.88")
+    assert Decimal(inv_res.data["grand_total"]) == Decimal("9000.00")
 
     # Issue invoice -> historical invoice unaffected by future GST rate change
     inv_id = inv_res.data["id"]
@@ -166,6 +170,6 @@ def test_seed_gst_categories_and_comprehensive_billing_scenarios():
         verified_by_ca=True,
     )
     hist_inv = Invoice.objects.get(pk=inv_id)
-    assert hist_inv.igst_amount == Decimal("1620.00")
+    assert hist_inv.igst_amount == Decimal("1372.88")
     assert hist_inv.invoice_number == inv_num
     assert client.get(reverse("invoice-pdf", args=[inv_id])).content.startswith(b"%PDF-")

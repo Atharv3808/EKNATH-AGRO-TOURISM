@@ -202,6 +202,8 @@ class BookingItem(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        if self.resource_id and not self.service_id and getattr(self.resource, "service_id", None):
+            self.service_id = self.resource.service_id
         self.line_total = (Decimal(self.quantity) * Decimal(self.unit_price) - Decimal(self.discount_amount)).quantize(
             Decimal("0.01")
         )

@@ -1,8 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, Calendar, FileDown, Printer, ShieldCheck, Tags, Users } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Building2, Calendar, FileDown, KeyRound, Printer, ShieldCheck, Tags, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import { apiFetch, downloadAuthenticatedFile, type PaginatedResponse, type ServiceCategoryRecord } from "../lib/api";
+import { fetchAllPages } from "../lib/pagination";
+import { monthStartIST, todayIST } from "../lib/date";
+import { ApplyGSTPanel } from "../components/ApplyGSTPanel";
+import { useAuth } from "../context/AuthContext";
+import { Modal } from "../components/ui/Modal";
 import { GSTRateManager } from "../components/GSTRateManager";
 import { HealthPage } from "./HealthPage";
 import { InvoiceCustomizationPanel } from "../components/InvoiceCustomizationPanel";
@@ -17,7 +23,19 @@ interface FinancialReport {
 }
 
 interface GSTReport {
-  summary: Record<string, string>;
+  summary: Record<string, string | number>;
+  service_wise_gst?: {
+    service: string;
+    item_code: string;
+    sac_code: string;
+    quantity: string;
+    taxable_value: string;
+    cgst_amount: string;
+    sgst_amount: string;
+    igst_amount: string;
+    total_gst: string;
+    total: string;
+  }[];
   hsn_sac_summary: {
     sac_code: string;
     quantity: string;
@@ -35,6 +53,14 @@ interface GSTReport {
     igst_amount: string;
     total_gst: string;
   }[];
+  rate_wise_sales?: {
+    gst_rate: string;
+    taxable_value: string;
+    cgst_amount: string;
+    sgst_amount: string;
+    igst_amount: string;
+    total: string;
+  }[];
   monthly_gst_summary: {
     month: string;
     taxable_sales: string;
@@ -49,6 +75,8 @@ interface GSTReport {
     invoice_type: string;
     invoice_date: string;
     customer_name: string;
+    gst_review_required?: boolean;
+    place_of_supply_state_code?: string;
     taxable_amount: string;
     cgst_amount: string;
     sgst_amount: string;
@@ -67,17 +95,31 @@ interface OperationalReport {
   }[];
 }
 
+interface GSTConfigRow {
+  id: number;
+  code: string;
+  name: string;
+  sac_code: string;
+  rate_group: string;
+  supply_classification: string;
+  place_of_supply_rule: string;
+  is_active: boolean;
+}
+
 interface GSTRuleRow {
   id: number;
   configuration: number;
   configuration_code: string;
   configuration_name: string;
   sac_code: string;
+  rate_group?: string;
   version_number: number;
   gst_rate: string;
   cgst_rate: string;
   sgst_rate: string;
   igst_rate: string;
+  unit_rate_threshold_min?: string | null;
+  unit_rate_threshold_max?: string | null;
   itc_eligible: boolean;
   effective_from: string;
   effective_until: string | null;
@@ -86,13 +128,14 @@ interface GSTRuleRow {
 }
 
 export function ReportsPage() {
+  const { user } = useAuth();
+  const canApplyGST = ["SUPER_ADMIN", "ADMIN", "MANAGER"].includes(user?.role_code || "");
+  const [adjustment, setAdjustment] = useState<{ id: number; number: string; state: string } | null>(null);
   const [tab, setTab] = useState<"calendar" | "financial" | "gst" | "operational">("calendar");
   const [range, setRange] = useState("month");
-  const [dateFrom, setDateFrom] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-  });
-  const [dateTo, setDateTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dateFrom, setDateFrom] = useState(monthStartIST);
+  const [dateTo, setDateTo] = useState(todayIST);
+  const [exportError, setExportError] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
   const [filterItemCode, setFilterItemCode] = useState("");
   const [filterPaymentStatus, setFilterPaymentStatus] = useState("");
@@ -100,7 +143,7 @@ export function ReportsPage() {
 
   const { data: categories } = useQuery({
     queryKey: ["report-categories"],
-    queryFn: () => apiFetch<PaginatedResponse<ServiceCategoryRecord>>("/gst/categories/?is_active=true"),
+    queryFn: () => fetchAllPages<ServiceCategoryRecord>("/gst/categories/?is_active=true"),
   });
 
   const rangeQuery =
@@ -108,23 +151,32 @@ export function ReportsPage() {
       ? `range=custom&date_from=${dateFrom}&date_to=${dateTo}`
       : `range=${range}`;
 
-  const { data: fin } = useQuery({
+  const { data: fin, isLoading: finLoading, isError: finIsError, error: finError } = useQuery({
     queryKey: ["report-financial", range, dateFrom, dateTo],
     queryFn: () => apiFetch<FinancialReport>(`/reports/financial/?${rangeQuery}`),
     enabled: tab === "financial",
   });
 
-  const { data: gst } = useQuery({
+  const { data: gst, isLoading: gstLoading, isError: gstIsError, error: gstError } = useQuery({
     queryKey: ["report-gst", range, dateFrom, dateTo],
     queryFn: () => apiFetch<GSTReport>(`/reports/gst/?${rangeQuery}`),
     enabled: tab === "gst",
   });
 
-  const { data: ops } = useQuery({
+  const { data: ops, isLoading: opsLoading, isError: opsIsError, error: opsError } = useQuery({
     queryKey: ["report-operational", range, dateFrom, dateTo],
     queryFn: () => apiFetch<OperationalReport>(`/reports/operational/?${rangeQuery}`),
     enabled: tab === "operational",
   });
+
+  const handleExport = async (fmt: string) => {
+    setExportError("");
+    try {
+      await downloadAuthenticatedFile(exportPath(fmt), `${tab}_report_${exportLabel}.${fmt}`);
+    } catch (err) {
+      setExportError((err as Error).message);
+    }
+  };
 
   const exportPath = (fmt: string) => {
     const exportType = tab === "calendar" ? "financial" : tab;
@@ -158,28 +210,13 @@ export function ReportsPage() {
               >
                 <Calendar className="h-3.5 w-3.5" /> {range === "custom" ? "Hide Calendar" : "Calendar"}
               </SecondaryButton>
-              <SecondaryButton
-                size="sm"
-                onClick={() =>
-                  downloadAuthenticatedFile(exportPath("csv"), `${tab}_report_${exportLabel}.csv`)
-                }
-              >
+              <SecondaryButton size="sm" onClick={() => void handleExport("csv")}>
                 <FileDown className="h-3.5 w-3.5" /> CSV
               </SecondaryButton>
-              <SecondaryButton
-                size="sm"
-                onClick={() =>
-                  downloadAuthenticatedFile(exportPath("xlsx"), `${tab}_report_${exportLabel}.xlsx`)
-                }
-              >
+              <SecondaryButton size="sm" onClick={() => void handleExport("xlsx")}>
                 <FileDown className="h-3.5 w-3.5" /> Excel
               </SecondaryButton>
-              <SecondaryButton
-                size="sm"
-                onClick={() =>
-                  downloadAuthenticatedFile(exportPath("pdf"), `${tab}_report_${exportLabel}.pdf`)
-                }
-              >
+              <SecondaryButton size="sm" onClick={() => void handleExport("pdf")}>
                 <FileDown className="h-3.5 w-3.5" /> PDF
               </SecondaryButton>
               <PrimaryButton size="sm" onClick={() => window.print()}>
@@ -219,6 +256,12 @@ export function ReportsPage() {
         )}
       </div>
 
+      {exportError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700 print:hidden">
+          {exportError}
+        </div>
+      )}
+
       <div className="inline-flex flex-wrap rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 print:hidden">
         {(["calendar", "financial", "gst", "operational"] as const).map((t) => (
           <button
@@ -245,7 +288,7 @@ export function ReportsPage() {
               className="ds-input py-1.5 text-xs"
             >
               <option value="">All Service Categories</option>
-              {(categories?.results || []).map((c) => (
+              {(categories || []).map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
@@ -290,6 +333,12 @@ export function ReportsPage() {
         </div>
       )}
 
+      {tab === "financial" && finIsError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+          {(finError as Error).message}
+        </div>
+      )}
+      {tab === "financial" && finLoading && <p className="text-sm text-[var(--text-secondary)]">Loading financial report…</p>}
       {tab === "financial" && fin && (
         <section className="ds-card p-6 space-y-5">
           <p className="text-xs text-[var(--text-primary)] bg-[var(--accent-soft)]/50 border border-[var(--accent-primary)]/25 rounded-2xl p-3">
@@ -311,6 +360,12 @@ export function ReportsPage() {
         </section>
       )}
 
+      {tab === "gst" && gstIsError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+          {(gstError as Error).message}
+        </div>
+      )}
+      {tab === "gst" && gstLoading && <p className="text-sm text-[var(--text-secondary)]">Loading GST report…</p>}
       {tab === "gst" && gst && (
         <section className="ds-card p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--accent-soft)] p-4 print:hidden">
@@ -320,24 +375,69 @@ export function ReportsPage() {
             </div>
             <GSTRateManager />
           </div>
-          {gst.invoice_wise_breakdown.some(inv => Number(inv.taxable_amount) > 0 && Number(inv.cgst_amount) === 0 && Number(inv.sgst_amount) === 0 && Number(inv.igst_amount) === 0) && (
+          {gst.invoice_wise_breakdown.some(inv => inv.gst_review_required) && (
             <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 print:hidden">
-              <strong>Zero GST recorded on some invoices.</strong> These amounts are saved on the issued invoices. Review their service and tax details with your accountant. Updating GST rates affects future billing.
+              <strong>Some invoices have taxable lines without a saved GST rule.</strong> {canApplyGST ? "Use Apply GST beside a marked invoice to calculate and issue a linked debit note." : "A manager or administrator can apply GST to marked invoices."}
             </div>
           )}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-            {Object.entries(gst.summary).map(([k, v]) => (
-              <div
-                key={k}
-                className="rounded-2xl border border-[var(--border-subtle)] p-4 bg-[var(--bg-canvas)]/40"
-              >
-                <p className="text-[11px] font-medium text-[var(--text-secondary)] uppercase">
-                  {k.replace(/_/g, " ")}
-                </p>
-                <p className="text-lg font-bold text-[var(--accent-primary)] mt-1">₹{v}</p>
-              </div>
-            ))}
+            {Object.entries(gst.summary).map(([k, v]) => {
+              const isCount = k === "total_invoices" || k === "unresolved_items_count";
+              return (
+                <div
+                  key={k}
+                  className="rounded-2xl border border-[var(--border-subtle)] p-4 bg-[var(--bg-canvas)]/40"
+                >
+                  <p className="text-[11px] font-medium text-[var(--text-secondary)] uppercase">
+                    {k.replace(/_/g, " ")}
+                  </p>
+                  <p className={`text-lg font-bold mt-1 ${k === "unresolved_items_count" && Number(v) > 0 ? "text-amber-700" : "text-[var(--accent-primary)]"}`}>
+                    {isCount ? v : `₹${v}`}
+                  </p>
+                </div>
+              );
+            })}
           </div>
+
+          {gst.service_wise_gst && gst.service_wise_gst.length > 0 && (
+            <div className="overflow-x-auto">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
+                Service-Wise Taxable Value &amp; GST
+              </h2>
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                    <th className="py-2.5">Service</th>
+                    <th className="py-2.5">Code</th>
+                    <th className="py-2.5">SAC</th>
+                    <th className="py-2.5 text-right">Qty</th>
+                    <th className="py-2.5 text-right">Taxable</th>
+                    <th className="py-2.5 text-right">CGST</th>
+                    <th className="py-2.5 text-right">SGST</th>
+                    <th className="py-2.5 text-right">IGST</th>
+                    <th className="py-2.5 text-right">Total GST</th>
+                    <th className="py-2.5 text-right">Inclusive Sales</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {gst.service_wise_gst.map((r, idx) => (
+                    <tr key={`${r.item_code}-${r.service}-${idx}`}>
+                      <td className="py-2.5 font-medium">{r.service}</td>
+                      <td className="py-2.5 font-mono text-xs text-[var(--text-secondary)]">{r.item_code}</td>
+                      <td className="py-2.5 font-mono text-xs text-[var(--text-secondary)]">{r.sac_code}</td>
+                      <td className="py-2.5 text-right">{r.quantity}</td>
+                      <td className="py-2.5 text-right">₹{r.taxable_value}</td>
+                      <td className="py-2.5 text-right">₹{r.cgst_amount}</td>
+                      <td className="py-2.5 text-right">₹{r.sgst_amount}</td>
+                      <td className="py-2.5 text-right">₹{r.igst_amount}</td>
+                      <td className="py-2.5 text-right">₹{r.total_gst}</td>
+                      <td className="py-2.5 text-right font-semibold">₹{r.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
@@ -368,6 +468,38 @@ export function ReportsPage() {
               </tbody>
             </table>
           </div>
+
+          {gst.rate_wise_sales && gst.rate_wise_sales.length > 0 && (
+            <div className="overflow-x-auto">
+              <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
+                Rate-Wise GST Breakdown
+              </h2>
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                    <th className="py-2.5">GST Rate</th>
+                    <th className="py-2.5 text-right">Taxable</th>
+                    <th className="py-2.5 text-right">CGST</th>
+                    <th className="py-2.5 text-right">SGST</th>
+                    <th className="py-2.5 text-right">IGST</th>
+                    <th className="py-2.5 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {gst.rate_wise_sales.map((r) => (
+                    <tr key={r.gst_rate}>
+                      <td className="py-2.5 font-semibold">{r.gst_rate}%</td>
+                      <td className="py-2.5 text-right">₹{r.taxable_value}</td>
+                      <td className="py-2.5 text-right">₹{r.cgst_amount}</td>
+                      <td className="py-2.5 text-right">₹{r.sgst_amount}</td>
+                      <td className="py-2.5 text-right">₹{r.igst_amount}</td>
+                      <td className="py-2.5 text-right font-semibold">₹{r.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
@@ -401,6 +533,11 @@ export function ReportsPage() {
             </table>
           </div>
 
+          <Modal open={Boolean(adjustment)} onClose={() => setAdjustment(null)} title="Apply GST"
+            subtitle={adjustment?.number} maxWidth="xl">
+            {adjustment && <ApplyGSTPanel key={adjustment.id} invoiceId={adjustment.id}
+              initialState={adjustment.state} embedded onClose={() => setAdjustment(null)} />}
+          </Modal>
           <div className="overflow-x-auto">
             <h2 className="text-sm font-semibold text-[var(--text-primary)] mb-3">
               Invoice-Wise GST Breakdown
@@ -423,6 +560,12 @@ export function ReportsPage() {
                   <tr key={inv.id}>
                     <td className="py-2.5 font-semibold text-[var(--accent-primary)]">
                       <Link to={`/invoices/${inv.id}`} className="underline-offset-2 hover:underline">{inv.invoice_number}</Link>
+                      {inv.gst_review_required && (canApplyGST ? (
+                        <button type="button" className="ml-2 text-xs text-amber-700 underline"
+                          onClick={() => setAdjustment({ id: inv.id, number: inv.invoice_number, state: inv.place_of_supply_state_code || "" })}>
+                          Apply GST
+                        </button>
+                      ) : <span className="ml-2 text-xs text-amber-700">Review GST</span>)}
                     </td>
                     <td className="py-2.5 text-xs text-[var(--text-secondary)]">
                       {inv.invoice_date}
@@ -441,6 +584,12 @@ export function ReportsPage() {
         </section>
       )}
 
+      {tab === "operational" && opsIsError && (
+        <div role="alert" className="ds-card border-red-200 bg-red-50/70 p-4 text-sm text-red-700">
+          {(opsError as Error).message}
+        </div>
+      )}
+      {tab === "operational" && opsLoading && <p className="text-sm text-[var(--text-secondary)]">Loading operational report…</p>}
       {tab === "operational" && ops && (
         <section className="ds-card p-6 space-y-6">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
@@ -505,10 +654,14 @@ interface UserRow {
   last_name: string;
   role_name: string | null;
   role_code: string | null;
+  has_pin?: boolean;
   is_active: boolean;
 }
 
 export function SettingsPage() {
+  const { t } = useTranslation();
+  const { user } = useAuth();
+  const isAdmin = ["SUPER_ADMIN", "ADMIN"].includes(user?.role_code || "");
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<
     "invoice" | "business" | "gst" | "categories" | "users" | "health"
@@ -518,23 +671,43 @@ export function SettingsPage() {
   const [cfgName, setCfgName] = useState("");
   const [cfgSac, setCfgSac] = useState("");
 
-  const { data: rules } = useQuery({
-    queryKey: ["gst-rules"],
-    queryFn: () => apiFetch<PaginatedResponse<GSTRuleRow>>("/gst/rule-versions/"),
+  const { data: configs, isError: configsIsError, error: configsError } = useQuery({
+    queryKey: ["gst-configs"],
+    queryFn: () => fetchAllPages<GSTConfigRow>("/gst/configurations/"),
     enabled: activeTab === "gst",
   });
 
-  const { data: profiles } = useQuery({
+  const { data: rules, isLoading: rulesLoading, isError: rulesIsError, error: rulesError } = useQuery({
+    queryKey: ["gst-rules"],
+    queryFn: () => fetchAllPages<GSTRuleRow>("/gst/rule-versions/"),
+    enabled: activeTab === "gst",
+  });
+
+  const { data: profiles, isLoading: profilesLoading, isError: profilesIsError, error: profilesError } = useQuery({
     queryKey: ["business-profiles"],
     queryFn: () => apiFetch<PaginatedResponse<BusinessProfileRow>>("/business-profiles/"),
     enabled: activeTab === "business",
   });
 
-  const { data: usersData } = useQuery({
+  const { data: usersData, isLoading: usersLoading, isError: usersIsError, error: usersError } = useQuery({
     queryKey: ["settings-users"],
     queryFn: () => apiFetch<PaginatedResponse<UserRow>>("/users/"),
     enabled: activeTab === "users",
   });
+
+  const invalidateGST = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["gst-rules"] }),
+      queryClient.invalidateQueries({ queryKey: ["gst-configs"] }),
+      queryClient.invalidateQueries({ queryKey: ["gst-master-rules"] }),
+      queryClient.invalidateQueries({ queryKey: ["gst-master-configs"] }),
+      queryClient.invalidateQueries({ queryKey: ["services-billing"] }),
+      queryClient.invalidateQueries({ queryKey: ["gst-categories-billing"] }),
+      queryClient.invalidateQueries({ queryKey: ["service-categories-admin"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard-gst"] }),
+      queryClient.invalidateQueries({ queryKey: ["report-gst"] }),
+    ]);
+  };
 
   const handleApprove = async (ruleId: number) => {
     const reference = window.prompt("Enter the notification or legal reference reviewed by your CA.");
@@ -546,7 +719,21 @@ export function SettingsPage() {
         method: "POST",
         body: JSON.stringify({ verified_by_ca: true, legal_reference: reference.trim() }),
       });
-      queryClient.invalidateQueries({ queryKey: ["gst-rules"] });
+      await invalidateGST();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleRetire = async (ruleId: number) => {
+    if (!window.confirm("Retire this GST rule version? Issued invoices will retain their saved tax.")) return;
+    setError("");
+    try {
+      await apiFetch(`/gst/rule-versions/${ruleId}/retire/`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await invalidateGST();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -563,7 +750,27 @@ export function SettingsPage() {
       setCfgCode("");
       setCfgName("");
       setCfgSac("");
-      queryClient.invalidateQueries({ queryKey: ["gst-rules"] });
+      await invalidateGST();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSetPin = async (userId: number) => {
+    const raw = window.prompt(t("settings.pinPrompt"));
+    if (raw === null) return;
+    const pin = raw.trim();
+    if (pin && (!/^\d{4}$/.test(pin))) {
+      setError("PIN must be exactly 4 digits.");
+      return;
+    }
+    setError("");
+    try {
+      await apiFetch(`/users/${userId}/set-pin/`, {
+        method: "POST",
+        body: JSON.stringify({ pin }),
+      });
+      await queryClient.invalidateQueries({ queryKey: ["settings-users"] });
     } catch (err) {
       setError((err as Error).message);
     }
@@ -627,6 +834,8 @@ export function SettingsPage() {
               </p>
             </div>
           </div>
+          {profilesLoading && <p className="text-sm text-[var(--text-secondary)]">Loading business profile…</p>}
+          {profilesIsError && <p role="alert" className="text-sm text-red-700">{(profilesError as Error).message}</p>}
           {profiles?.results.map((bp) => (
             <div
               key={bp.id}
@@ -695,6 +904,8 @@ export function SettingsPage() {
               </p>
             </div>
           </div>
+          {usersLoading && <p className="text-sm text-[var(--text-secondary)]">Loading users…</p>}
+          {usersIsError && <p role="alert" className="text-sm text-red-700">{(usersError as Error).message}</p>}
           {usersData && (
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left">
@@ -703,7 +914,9 @@ export function SettingsPage() {
                     <th className="py-3">Email</th>
                     <th className="py-3">Name</th>
                     <th className="py-3">Role</th>
+                    <th className="py-3">PIN</th>
                     <th className="py-3 text-right">Status</th>
+                    <th className="py-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
@@ -714,8 +927,24 @@ export function SettingsPage() {
                         {[u.first_name, u.last_name].filter(Boolean).join(" ") || "-"}
                       </td>
                       <td className="py-3 text-xs">{u.role_name || u.role_code || "-"}</td>
+                      <td className="py-3 text-xs">
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${u.has_pin ? "bg-[var(--accent-soft)] text-[var(--accent-primary)]" : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"}`}>
+                          <KeyRound className="h-3 w-3" /> {u.has_pin ? t("settings.pinEnabled") : t("settings.pinNotSet")}
+                        </span>
+                      </td>
                       <td className="py-3 text-right">
                         <StatusBadge status={u.is_active ? "ACTIVE" : "INACTIVE"} />
+                      </td>
+                      <td className="py-3 text-right">
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSetPin(u.id)}
+                            className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+                          >
+                            {t("settings.setPin")}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -738,39 +967,88 @@ export function SettingsPage() {
           <GSTRateManager />
         </div>
 
-        <form onSubmit={handleCreateConfig} className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <input
-            required
-            placeholder="Category Code"
-            value={cfgCode}
-            onChange={(e) => setCfgCode(e.target.value.toUpperCase())}
-            className="ds-input"
-          />
-          <input
-            required
-            placeholder="Category Name"
-            value={cfgName}
-            onChange={(e) => setCfgName(e.target.value)}
-            className="ds-input"
-          />
-          <input
-            required
-            placeholder="SAC Code"
-            value={cfgSac}
-            onChange={(e) => setCfgSac(e.target.value)}
-            className="ds-input"
-          />
-          <PrimaryButton type="submit">+ Add GST Category</PrimaryButton>
-        </form>
+        {(rulesIsError || configsIsError) && (
+          <p role="alert" className="text-sm text-red-700">
+            {((rulesError || configsError) as Error).message}
+          </p>
+        )}
 
-        {rules && rules.results.length > 0 && (
+        {isAdmin && (
+          <form onSubmit={handleCreateConfig} className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <input
+              required
+              placeholder="Category Code"
+              value={cfgCode}
+              onChange={(e) => setCfgCode(e.target.value.toUpperCase())}
+              className="ds-input"
+            />
+            <input
+              required
+              placeholder="Category Name"
+              value={cfgName}
+              onChange={(e) => setCfgName(e.target.value)}
+              className="ds-input"
+            />
+            <input
+              required
+              placeholder="SAC Code"
+              value={cfgSac}
+              onChange={(e) => setCfgSac(e.target.value)}
+              className="ds-input"
+            />
+            <PrimaryButton type="submit">+ Add GST Category</PrimaryButton>
+          </form>
+        )}
+
+        {configs && configs.length > 0 && (
           <div className="overflow-x-auto">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
+              GST Configurations ({configs.length})
+            </h3>
+            <table className="w-full text-sm text-left">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                  <th className="py-2.5">Code</th>
+                  <th className="py-2.5">Name</th>
+                  <th className="py-2.5">SAC</th>
+                  <th className="py-2.5">Group</th>
+                  <th className="py-2.5">Classification</th>
+                  <th className="py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {configs.map((c) => (
+                  <tr key={c.id}>
+                    <td className="py-2.5 font-mono text-xs">{c.code}</td>
+                    <td className="py-2.5 font-medium">{c.name}</td>
+                    <td className="py-2.5 font-mono text-xs text-[var(--text-secondary)]">{c.sac_code || "—"}</td>
+                    <td className="py-2.5 text-xs text-[var(--text-secondary)]">{c.rate_group || "—"}</td>
+                    <td className="py-2.5 text-xs text-[var(--text-secondary)]">{c.supply_classification}</td>
+                    <td className="py-2.5 text-right">
+                      {isAdmin && <GSTRateManager configurationId={c.id} />}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {rulesLoading && <p className="text-sm text-[var(--text-secondary)]">Loading GST rules…</p>}
+
+        {rules && rules.length > 0 && (
+          <div className="overflow-x-auto">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
+              GST Rule Versions ({rules.length})
+            </h3>
             <table className="w-full text-sm text-left">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
                   <th className="py-3">Category</th>
+                  <th className="py-3">Ver</th>
                   <th className="py-3">SAC</th>
-                  <th className="py-3 text-right">GST %</th>
+                  <th className="py-3 text-right">GST % (C/S/I)</th>
+                  <th className="py-3">Slab</th>
                   <th className="py-3">ITC</th>
                   <th className="py-3">Effective From</th>
                   <th className="py-3">Status</th>
@@ -778,15 +1056,28 @@ export function SettingsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {rules.results.map((r) => (
+                {rules.map((r) => (
                   <tr key={r.id}>
                     <td className="py-3 font-medium text-[var(--text-primary)]">
                       {r.configuration_name}
                     </td>
                     <td className="py-3 font-mono text-xs text-[var(--text-secondary)]">
-                      {r.sac_code}
+                      v{r.version_number}
                     </td>
-                    <td className="py-3 text-right font-semibold">{r.gst_rate}%</td>
+                    <td className="py-3 font-mono text-xs text-[var(--text-secondary)]">
+                      {r.sac_code || "—"}
+                    </td>
+                    <td className="py-3 text-right">
+                      <span className="font-semibold">{r.gst_rate}%</span>
+                      <span className="block text-[11px] text-[var(--text-secondary)]">
+                        {r.cgst_rate}% / {r.sgst_rate}% / {r.igst_rate}%
+                      </span>
+                    </td>
+                    <td className="py-3 text-xs text-[var(--text-secondary)]">
+                      {r.unit_rate_threshold_min || r.unit_rate_threshold_max
+                        ? `₹${r.unit_rate_threshold_min || "0"}–${r.unit_rate_threshold_max || "∞"}`
+                        : "All"}
+                    </td>
                     <td className="py-3 text-xs text-[var(--text-secondary)]">
                       {r.itc_eligible ? "Eligible" : "Restricted"}
                     </td>
@@ -796,14 +1087,23 @@ export function SettingsPage() {
                     <td className="py-3">
                       <StatusBadge status={r.approval_status} />
                     </td>
-                    <td className="py-3 text-right">
-                      {r.approval_status !== "APPROVED" && r.approval_status !== "RETIRED" && (
+                    <td className="py-3 text-right whitespace-nowrap space-x-2">
+                      {isAdmin && r.approval_status !== "APPROVED" && r.approval_status !== "RETIRED" && (
                         <button
                           type="button"
                           onClick={() => handleApprove(r.id)}
                           className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
                         >
-                          Approve (CA Verified)
+                          Approve
+                        </button>
+                      )}
+                      {isAdmin && r.approval_status === "APPROVED" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRetire(r.id)}
+                          className="text-xs font-semibold text-red-600 hover:underline"
+                        >
+                          Retire
                         </button>
                       )}
                     </td>

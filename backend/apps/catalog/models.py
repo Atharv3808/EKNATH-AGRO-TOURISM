@@ -7,6 +7,7 @@ from .image_utils import validate_category_image
 
 class ServiceCategory(models.Model):
     name = models.CharField(max_length=120, unique=True)
+    name_mr = models.CharField(max_length=120, blank=True)
     code = models.CharField(max_length=40, unique=True, db_index=True)
     description = models.TextField(blank=True)
     image = models.ImageField(
@@ -82,7 +83,15 @@ class Service(models.Model):
         related_name="services",
     )
     name = models.CharField(max_length=180, db_index=True)
+    name_mr = models.CharField(max_length=180, blank=True)
     code = models.CharField(max_length=50, unique=True, db_index=True)
+    icon_key = models.CharField(max_length=40, blank=True)
+    is_addon = models.BooleanField(default=False, db_index=True)
+    parent_category_codes = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Comma-separated ServiceCategory codes where this quick-add sub-service chip appears.",
+    )
     description = models.TextField(blank=True)
     unit = models.CharField(max_length=20, choices=ServiceUnit.choices, default=ServiceUnit.UNIT)
     base_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))

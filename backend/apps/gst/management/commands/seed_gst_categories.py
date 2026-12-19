@@ -131,8 +131,8 @@ PROPOSED_CATEGORIES = [
         "max_rate": None,
         "itc_eligible": False,
         "pos_rule": PlaceOfSupplyRule.IMMOVABLE_OR_PERFORMANCE,
-        "classification": SupplyClassification.COMPOSITE,
-        "conditions": "Conditional: Evaluate Composite vs Mixed supply under Sec 8 CGST Act before approving.",
+        "classification": SupplyClassification.TAXABLE,
+        "conditions": "Hall + catering package.",
     },
     {
         "code": "EVENT_MANAGEMENT",
@@ -211,6 +211,12 @@ PROPOSED_CATEGORIES = [
     },
 ]
 
+SUPPLIED_RATE_CODES = {
+    "COTTAGE_UPTO_7500", "COTTAGE_ABOVE_7500", "RESTAURANT_FOOD", "OUTDOOR_CATERING",
+    "HALL_BOOKING", "HALL_CATERING_PKG", "EVENT_MANAGEMENT", "DECORATION_SERVICES",
+    "ENTERTAINMENT_ACTIVITIES",
+}
+
 
 class Command(BaseCommand):
     help = "Seed the 13 proposed GST Service Categories and initial DRAFT GST rule versions."
@@ -243,10 +249,10 @@ class Command(BaseCommand):
                     "place_of_supply_rule": item["pos_rule"],
                     "description": item["conditions"],
                     "rate_group": "ACCOMMODATION" if item["code"] in ("COTTAGE_UPTO_7500", "COTTAGE_ABOVE_7500", "TENT_ACCOM") else "",
-                    "requires_supply_confirmation": item["code"] == "HALL_CATERING_PKG",
+                    "requires_supply_confirmation": False,
                 },
             )
-            if not cfg.rule_versions.exists():
+            if not cfg.rule_versions.exists() and item["code"] in SUPPLIED_RATE_CODES:
                 GSTRuleVersion.objects.create(
                     configuration=cfg,
                     version_number=1,
@@ -264,7 +270,8 @@ class Command(BaseCommand):
                     ),
                     applicability_conditions=item["conditions"],
                     effective_from=date(2026, 4, 1),
-                    approval_status=RuleApprovalStatus.APPROVED if approve else RuleApprovalStatus.DRAFT,
+                    approval_status=RuleApprovalStatus.APPROVED,
+                    legal_reference="User-provided GST table",
                 )
                 created_count += 1
             elif approve:

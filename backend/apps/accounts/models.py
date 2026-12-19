@@ -1,3 +1,4 @@
+from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.db import models
 
@@ -74,6 +75,7 @@ class UserManager(BaseUserManager):
 class User(AbstractUser):
     email = models.EmailField(unique=True, db_index=True)
     phone = models.CharField(max_length=15, blank=True)
+    pin_hash = models.CharField(max_length=128, blank=True)
     role = models.ForeignKey(
         Role,
         on_delete=models.PROTECT,
@@ -95,6 +97,20 @@ class User(AbstractUser):
             models.Index(fields=["email"]),
             models.Index(fields=["role", "is_active"]),
         ]
+
+    @property
+    def has_pin(self) -> bool:
+        return bool(self.pin_hash)
+
+    def set_pin(self, raw_pin: str) -> None:
+        if not raw_pin or not raw_pin.isdigit() or len(raw_pin) != 4:
+            raise ValueError("PIN must be exactly 4 digits.")
+        self.pin_hash = make_password(raw_pin)
+
+    def check_pin(self, raw_pin: str) -> bool:
+        if not self.pin_hash or not raw_pin or not raw_pin.isdigit() or len(raw_pin) != 4:
+            return False
+        return check_password(raw_pin, self.pin_hash)
 
     @property
     def role_code(self) -> str | None:

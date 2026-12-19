@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import {
   Area,
   AreaChart,
@@ -28,6 +29,7 @@ import {
 } from "lucide-react";
 import {
   apiFetch,
+  downloadAuthenticatedFile,
   type Booking,
   type DashboardSummary,
   type PaginatedResponse,
@@ -55,15 +57,16 @@ const TOOLTIP_STYLE = {
 
 interface GSTReportSummary {
   summary: {
-    taxable_amount?: string;
-    cgst_amount?: string;
-    sgst_amount?: string;
-    igst_amount?: string;
+    taxable_sales?: string;
+    cgst_total?: string;
+    sgst_total?: string;
+    igst_total?: string;
     total_gst?: string;
   };
 }
 
 export function DashboardPage() {
+  const { t } = useTranslation();
   const [range, setRange] = useState("month");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -80,8 +83,9 @@ export function DashboardPage() {
   });
 
   const { data: gstReport } = useQuery({
-    queryKey: ["dashboard-gst", range],
-    queryFn: () => apiFetch<GSTReportSummary>(`/reports/gst/?range=${range}`),
+    queryKey: ["dashboard-gst", range, dateFrom, dateTo],
+    queryFn: () => apiFetch<GSTReportSummary>(`/reports/gst/?${params.toString()}`),
+    enabled: range !== "custom" || Boolean(dateFrom && dateTo),
     retry: false,
   });
 
@@ -127,17 +131,17 @@ export function DashboardPage() {
   const totalGstCollected = gstReport?.summary?.total_gst
     ? gstReport.summary.total_gst
     : (
-        Number(gstReport?.summary?.cgst_amount || 0) +
-        Number(gstReport?.summary?.sgst_amount || 0) +
-        Number(gstReport?.summary?.igst_amount || 0)
+        Number(gstReport?.summary?.cgst_total || 0) +
+        Number(gstReport?.summary?.sgst_total || 0) +
+        Number(gstReport?.summary?.igst_total || 0)
       ).toFixed(2);
 
   return (
     <div className="space-y-6">
       <PageHeader
         featured
-        title="Business Dashboard"
-        subtitle="Live financial, GST billing, and operations overview for Eknath Agro Tourism."
+        title={t("dashboard.title")}
+        subtitle={t("dashboard.subtitle")}
         actions={
           <>
             <select
@@ -176,14 +180,14 @@ export function DashboardPage() {
             <Link to="/bookings/new">
               <SecondaryButton className="hero-action-secondary">
                 <CalendarCheck className="h-4 w-4" />
-                New Booking
+                {t("dashboard.newBooking")}
               </SecondaryButton>
             </Link>
 
-            <Link to="/invoices/new">
+            <Link to="/quick-bill">
               <PrimaryButton className="hero-action-primary">
                 <Plus className="h-4 w-4" />
-                Quick Bill
+                {t("dashboard.quickBill")}
               </PrimaryButton>
             </Link>
           </>
@@ -240,13 +244,57 @@ export function DashboardPage() {
               icon={<Clock className="h-4 w-4" />}
             />
             <DashboardCard
-              label="GST Collected"
+              label={t("dashboard.gstCollected")}
               value={`₹${totalGstCollected}`}
               subtitle={`Surplus: ₹${data.kpis.estimated_operating_surplus}`}
               icon={<ShieldCheck className="h-4 w-4" />}
               accent="success"
             />
           </div>
+
+          {/* Owner Daily Summary Card (PDF p.2 Screen 6) */}
+          {data.today_summary && (
+            <section className="ds-card p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-[var(--accent-primary)]/25 bg-[var(--accent-soft)]/25">
+              <div>
+                <h2 className="text-sm font-bold text-[var(--text-primary)]">{t("easy.ownerToday")}</h2>
+                <p className="text-xs text-[var(--text-secondary)]">{data.today_summary.date}</p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-xs flex-1 lg:max-w-3xl">
+                <div>
+                  <span className="text-[var(--text-secondary)] block">{t("easy.todayBills")}</span>
+                  <span className="font-bold text-sm text-[var(--text-primary)]">₹{data.today_summary.invoiced_total}</span>
+                </div>
+                <div>
+                  <span className="text-[var(--text-secondary)] block">{t("easy.cash")}</span>
+                  <span className="font-bold text-sm text-[var(--accent-success)]">₹{data.today_summary.cash_collected}</span>
+                </div>
+                <div>
+                  <span className="text-[var(--text-secondary)] block">{t("easy.upiBank")}</span>
+                  <span className="font-bold text-sm text-[var(--accent-success)]">₹{data.today_summary.upi_bank_collected}</span>
+                </div>
+                <div>
+                  <span className="text-[var(--text-secondary)] block">{t("easy.expenses")}</span>
+                  <span className="font-bold text-sm text-red-700">₹{data.today_summary.expenses_total}</span>
+                </div>
+                <div>
+                  <span className="text-[var(--text-secondary)] block">{t("easy.profit")}</span>
+                  <span className="font-bold text-sm text-[var(--accent-primary)]">₹{data.today_summary.estimated_profit}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticatedFile(
+                    `/reports/export/?type=gst&export_format=xlsx&${params.toString()}`,
+                    "eknath_gst_ca_report.xlsx"
+                  )
+                }
+                className="h-10 px-4 rounded-[var(--radius-pill)] bg-[#1D4ED8] text-white text-xs font-bold hover:brightness-105 transition shrink-0"
+              >
+                {t("easy.gstExcel")}
+              </button>
+            </section>
+          )}
 
           {/* Primary Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

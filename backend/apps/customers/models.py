@@ -17,6 +17,7 @@ class CustomerType(models.TextChoices):
 class Customer(models.Model):
     name = models.CharField(max_length=200, db_index=True)
     mobile = models.CharField(max_length=15, validators=[validate_indian_mobile], db_index=True)
+    alternate_mobile = models.CharField(max_length=15, blank=True, validators=[validate_indian_mobile])
     email = models.EmailField(blank=True)
     address = models.TextField(blank=True)
     city = models.CharField(max_length=100, blank=True)

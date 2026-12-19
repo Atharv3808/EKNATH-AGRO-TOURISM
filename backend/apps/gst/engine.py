@@ -20,6 +20,12 @@ def round_currency(value: Decimal) -> Decimal:
     return Decimal(value).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
+def round_invoice_total(value: Decimal) -> tuple[Decimal, Decimal]:
+    """Return the payable whole-rupee total and its round-off adjustment."""
+    total = Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP).quantize(TWO_PLACES)
+    return total, round_currency(total - value)
+
+
 @dataclass(frozen=True)
 class GSTLineResult:
     taxable_value: Decimal
@@ -39,6 +45,10 @@ class GSTLineResult:
     rule_version_id: int | None
     sac_code: str
     supply_classification: str
+    is_tax_inclusive: bool = True
+    inclusive_amount: Decimal = Decimal("0.00")
+    gst_category_code: str = ""
+    gst_category_name: str = ""
 
 
 def resolve_place_of_supply(
@@ -125,7 +135,7 @@ def calculate_line_gst(
     unit_price: Decimal,
     discount_amount: Decimal = Decimal("0.00"),
     gst_rate: Decimal | None = None,
-    is_tax_inclusive: bool = False,
+    is_tax_inclusive: bool = True,
     business_state_code: str = "27",
     customer_state_code: str = "27",
     customer_gstin: str = "",
@@ -138,6 +148,8 @@ def calculate_line_gst(
 ) -> GSTLineResult:
     """
     Pure, deterministic Decimal GST calculation for a single invoice line.
+    Defaults to GST-inclusive pricing: configured prices already include GST,
+    and taxable value + CGST + SGST/IGST always equal the inclusive amount exactly.
     """
     qty = Decimal(quantity)
     price = Decimal(unit_price)
@@ -157,6 +169,8 @@ def calculate_line_gst(
         rule_version.configuration.sac_code if rule_version else sac_code
     )
     effective_itc = rule_version.itc_eligible if rule_version else itc_eligible
+    gst_category_code = rule_version.configuration.code if rule_version else ""
+    gst_category_name = rule_version.configuration.name if rule_version else ""
 
     pos_code, supply_type = resolve_place_of_supply(
         business_state_code=business_state_code,
@@ -193,12 +207,17 @@ def calculate_line_gst(
         cgst_rate = sgst_rate = igst_rate = Decimal("0.00")
         cgst_amount = sgst_amount = igst_amount = Decimal("0.00")
     elif supply_type == "INTRA_STATE":
-        half_rate = (resolved_rate / Decimal("2")).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-        cgst_rate = half_rate
-        sgst_rate = resolved_rate - half_rate
+        if rule_version is not None and gst_rate is None:
+            cgst_rate = Decimal(rule_version.cgst_rate)
+            sgst_rate = Decimal(rule_version.sgst_rate)
+        else:
+            cgst_rate = (resolved_rate / Decimal("2")).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            sgst_rate = resolved_rate - cgst_rate
         igst_rate = Decimal("0.00")
 
-        cgst_amount = round_currency(taxable_value * (cgst_rate / HUNDRED))
+        # Split extracted/computed total_tax exactly so CGST + SGST == total_tax
+        # and taxable_value + CGST + SGST == gross_after_discount for inclusive prices.
+        cgst_amount = round_currency(total_tax / Decimal("2"))
         sgst_amount = round_currency(total_tax - cgst_amount)
         igst_amount = Decimal("0.00")
     else:
@@ -237,4 +256,48 @@ def calculate_line_gst(
         rule_version_id=rule_version.id if rule_version else None,
         sac_code=effective_sac,
         supply_classification=effective_classification,
+        is_tax_inclusive=is_tax_inclusive,
+        inclusive_amount=gross_after_discount if is_tax_inclusive else line_total,
+        gst_category_code=gst_category_code,
+        gst_category_name=gst_category_name,
     )
+
+
+def calculate_service_gst(
+    *,
+    service,
+    quantity: Decimal = Decimal("1.00"),
+    unit_price: Decimal | None = None,
+    discount_amount: Decimal = Decimal("0.00"),
+    business_state_code: str = "27",
+    customer_state_code: str = "27",
+    customer_gstin: str = "",
+    explicit_place_of_supply: str | None = None,
+    as_of_date: date | None = None,
+    is_tax_inclusive: bool = True,
+) -> tuple[GSTRuleVersion | None, GSTLineResult]:
+    """
+    Centralized service -> GST rule -> GST-inclusive breakdown lookup.
+    """
+    effective_price = Decimal(unit_price) if unit_price is not None else Decimal(service.base_price)
+    rule = find_applicable_approved_rule(
+        service_category_id=service.category_id,
+        sac_code=service.sac_code,
+        unit_price=effective_price,
+        as_of_date=as_of_date,
+    )
+    calc = calculate_line_gst(
+        quantity=quantity,
+        unit_price=effective_price,
+        discount_amount=discount_amount,
+        gst_rate=None,
+        is_tax_inclusive=is_tax_inclusive,
+        business_state_code=business_state_code,
+        customer_state_code=customer_state_code,
+        customer_gstin=customer_gstin,
+        explicit_place_of_supply=explicit_place_of_supply,
+        sac_code=service.sac_code,
+        itc_eligible=service.itc_eligible,
+        rule_version=rule,
+    )
+    return rule, calc

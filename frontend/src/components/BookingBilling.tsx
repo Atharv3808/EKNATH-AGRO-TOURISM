@@ -155,10 +155,10 @@ export function BookingBilling({ bookingId }: { bookingId: string }) {
             <label className="flex items-start gap-3">
             <input type="checkbox" checked={ids.includes(i.booking_item)} onChange={() => toggle(i.booking_item)} />
             <span className="text-sm"><strong>{i.description}</strong> · {i.item_code || "Custom"} · SAC {i.sac_code || "—"}
-              <span className="block text-[var(--text-secondary)]">{i.quantity} × {money(i.unit_price)} · Discount {money(i.discount_amount)} · {i.gst_rule_missing ? "GST pending review" : `GST ${i.gst_rate}%`}</span>
+              <span className="block text-[var(--text-secondary)]">{i.quantity} × {money(i.unit_price)} (GST Incl.) · Discount {money(i.discount_amount)} · {i.gst_rule_missing ? "GST pending review" : `GST ${i.gst_rate}%`}</span>
               {i.cgst_amount !== null && i.sgst_amount !== null && i.igst_amount !== null && i.line_total !== null && <>
                 <span className="block">Taxable {money(i.taxable_value)} · CGST {money(i.cgst_amount)} · SGST {money(i.sgst_amount)} · IGST {money(i.igst_amount)}</span>
-                <strong className="block text-[var(--accent-primary)]">Total with GST {money(i.line_total)}</strong>
+                <strong className="block text-[var(--accent-primary)]">Final Amount (GST Incl.) {money(i.line_total)}</strong>
               </>}
             </span>
             </label>
@@ -185,8 +185,8 @@ export function BookingBilling({ bookingId }: { bookingId: string }) {
               <div key={label} className="flex justify-between gap-2"><dt>{label}</dt><dd className="font-medium">{money(val)}</dd></div>)}
           </dl>}
           <div className="flex flex-wrap gap-2">
-            <SecondaryButton disabled={saving || !!draftId || !ids.length || !preview || missingRule || !base.data.can_generate} onClick={() => void generate(false)}>Save draft</SecondaryButton>
-            <PrimaryButton disabled={saving || !!draftId || !ids.length || !preview || missingRule || !base.data.can_generate} onClick={() => void generate(true)}>{saving ? "Generating…" : "Generate final invoice"}</PrimaryButton>
+            <SecondaryButton disabled={saving || !!draftId || !ids.length || !preview || missingRule || !base.data.can_generate} onClick={() => void generate(false)}>Save Draft</SecondaryButton>
+            <PrimaryButton disabled={saving || !!draftId || !ids.length || !preview || missingRule || !base.data.can_generate} onClick={() => void generate(true)}>{saving ? "Generating…" : "Generate & Finalize Invoice"}</PrimaryButton>
           </div>
         </section>
       </>}

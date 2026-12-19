@@ -1,15 +1,23 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import * as api from "./lib/api";
 
+const testUser = { id: 1, email: "staff@example.test", username: "staff", first_name: "Staff", last_name: "", role_code: "STAFF", role_name: "Staff" };
+
 describe("App Navigation & Core Screens", () => {
+  beforeEach(() => {
+    localStorage.setItem("access_token", "test-access");
+    localStorage.setItem("refresh_token", "test-refresh");
+  });
   afterEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
   });
   it("renders system health on /settings", async () => {
+    vi.spyOn(api, "apiFetch").mockImplementation(async (path: string) => path === "/auth/me/" ? testUser : {});
     vi.spyOn(api, "fetchHealthStatus").mockResolvedValueOnce({
       status: "healthy",
       service: "eknath-agro-tourism-api",
@@ -33,7 +41,7 @@ describe("App Navigation & Core Screens", () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText("Eknath Agro Tourism")).toBeInTheDocument();
+    expect((await screen.findAllByText("Eknath Agro Tourism")).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "System Health" }));
     await waitFor(() => {
       expect(screen.getByText("healthy")).toBeInTheDocument();
@@ -43,7 +51,7 @@ describe("App Navigation & Core Screens", () => {
   });
 
   it("renders booking dashboard route", async () => {
-    vi.spyOn(api, "apiFetch").mockResolvedValue({
+    vi.spyOn(api, "apiFetch").mockImplementation(async (path: string) => path === "/auth/me/" ? testUser : ({
       date: "2026-12-17",
       counts: {
         daily_arrivals: 2,
@@ -59,7 +67,7 @@ describe("App Navigation & Core Screens", () => {
       count: 0,
       next: null,
       previous: null,
-    });
+    }));
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -73,7 +81,7 @@ describe("App Navigation & Core Screens", () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText("Booking & Operations")).toBeInTheDocument();
+    expect(await screen.findByText("Booking & Operations")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText("Today's Arrivals")).toBeInTheDocument();
     });
@@ -81,6 +89,7 @@ describe("App Navigation & Core Screens", () => {
 
   it("renders reception billing workspace with visual category cards", async () => {
     vi.spyOn(api, "apiFetch").mockImplementation(async (path: string) => {
+      if (path === "/auth/me/") return testUser;
       if (path.startsWith("/gst/categories/")) {
         return {
           results: [
@@ -126,11 +135,32 @@ describe("App Navigation & Core Screens", () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText("Reception Billing Workspace")).toBeInTheDocument();
+    expect(await screen.findByText("Reception Billing Workspace")).toBeInTheDocument();
     expect(screen.getByText("Finalize & Issue Invoice")).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getAllByText("Cottage Accommodation").length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getByText("From ₹4500.00")).toBeInTheDocument();
+  });
+});
+
+describe("Protected routes", () => {
+  afterEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
+  it.each(["/", "/invoices/new", "/reports", "/bookings/123"])("redirects signed-out visitors from %s", async (path) => {
+    localStorage.clear();
+    const fetch = vi.spyOn(api, "apiFetch");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[path]}><App /></MemoryRouter></QueryClientProvider>);
+    expect(await screen.findByText("Staff sign in")).toBeInTheDocument();
+    expect(screen.queryByText("Guest Session")).not.toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("rejects an unverified stored session", async () => {
+    localStorage.setItem("access_token", "expired");
+    vi.spyOn(api, "apiFetch").mockRejectedValue(new Error("Invalid session"));
+    const client = new QueryClient();
+    render(<QueryClientProvider client={client}><MemoryRouter><App /></MemoryRouter></QueryClientProvider>);
+    expect(await screen.findByText("Staff sign in")).toBeInTheDocument();
+    expect(localStorage.getItem("access_token")).toBeNull();
   });
 });

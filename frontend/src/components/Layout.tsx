@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate, Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 import {
   BarChart3,
   Bell,
@@ -7,8 +8,10 @@ import {
   CalendarDays,
   ChevronRight,
   CreditCard,
+  FilePlus2,
   FileText,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -25,39 +28,44 @@ import { useQuery } from "@tanstack/react-query";
 import { type LucideIcon } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { apiFetch, type InvoiceTemplateConfig } from "../lib/api";
+import { LanguageSwitcher } from "./LanguageSwitcher";
 
 const navGroups: {
-  title: string;
-  items: { to: string; label: string; icon: LucideIcon; end?: boolean }[];
+  titleKey: string;
+  ownerOnly?: boolean;
+  items: { to: string; labelKey: string; icon: LucideIcon; end?: boolean; ownerOnly?: boolean }[];
 }[] = [
   {
-    title: "Overview",
+    titleKey: "nav.overview",
     items: [
-      { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
+      { to: "/easy", labelKey: "nav.easyMode", icon: LayoutGrid },
+      { to: "/quick-bill", labelKey: "nav.quickBill", icon: FilePlus2 },
+      { to: "/", labelKey: "nav.dashboard", icon: LayoutDashboard, end: true },
     ],
   },
   {
-    title: "Operations",
+    titleKey: "nav.operations",
     items: [
-      { to: "/bookings", label: "Bookings", icon: CalendarDays },
-      { to: "/customers", label: "Customers", icon: Users },
-      { to: "/services", label: "Services & Categories", icon: Tags },
+      { to: "/bookings", labelKey: "nav.bookings", icon: CalendarDays },
+      { to: "/customers", labelKey: "nav.customers", icon: Users },
+      { to: "/services", labelKey: "nav.services", icon: Tags, ownerOnly: true },
     ],
   },
   {
-    title: "Finance & GST",
+    titleKey: "nav.financeGst",
     items: [
-      { to: "/invoices", label: "Billing & Invoices", icon: FileText },
-      { to: "/payments", label: "Payments", icon: CreditCard },
-      { to: "/expenses", label: "Expenses", icon: Receipt },
-      { to: "/vendors", label: "Vendors", icon: Truck },
-      { to: "/reports", label: "GST & Reports", icon: BarChart3 },
+      { to: "/invoices", labelKey: "nav.invoices", icon: FileText },
+      { to: "/payments", labelKey: "nav.payments", icon: CreditCard },
+      { to: "/expenses", labelKey: "nav.expenses", icon: Receipt, ownerOnly: true },
+      { to: "/vendors", labelKey: "nav.vendors", icon: Truck, ownerOnly: true },
+      { to: "/reports", labelKey: "nav.reports", icon: BarChart3, ownerOnly: true },
     ],
   },
   {
-    title: "System",
+    titleKey: "nav.system",
+    ownerOnly: true,
     items: [
-      { to: "/settings", label: "Settings", icon: Settings },
+      { to: "/settings", labelKey: "nav.settings", icon: Settings, ownerOnly: true },
     ],
   },
 ];
@@ -113,7 +121,9 @@ const ROUTE_META: { match: (path: string) => boolean; title: string; crumbs: { l
 ];
 
 export function Layout() {
+  const { t } = useTranslation();
   const { user, isAuthenticated, logout } = useAuth();
+  const isOwner = !user?.role_code || ["SUPER_ADMIN", "ADMIN", "MANAGER", "ACCOUNTANT"].includes(user.role_code);
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
@@ -145,11 +155,23 @@ export function Layout() {
     navigate("/login");
   };
 
+  const visibleNavGroups = useMemo(
+    () =>
+      navGroups
+        .filter((g) => !g.ownerOnly || isOwner)
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((i) => !i.ownerOnly || isOwner),
+        }))
+        .filter((g) => g.items.length > 0),
+    [isOwner]
+  );
+
   const handleQuickJump = (e: React.FormEvent) => {
     e.preventDefault();
     const q = quickJump.trim().toLowerCase();
     if (!q) return;
-    const match = allNavItems.find((item) => item.label.toLowerCase().includes(q));
+    const match = allNavItems.find((item) => t(item.labelKey).toLowerCase().includes(q));
     if (match) {
       navigate(match.to);
       setQuickJump("");
@@ -189,10 +211,10 @@ export function Layout() {
             {!isCollapsed && (
               <div className="min-w-0">
                 <h1 className="text-sm font-bold leading-tight text-[#f2f7ed] truncate">
-                  Eknath Agro Tourism
+                  {t("app.name")}
                 </h1>
                 <p className="sidebar-muted text-[11px] truncate">
-                  Shelke Udyog Samuh
+                  {t("app.subtitle")}
                 </p>
               </div>
             )}
@@ -211,21 +233,22 @@ export function Layout() {
 
         {/* Navigation */}
         <nav className="flex-1 p-3 space-y-4 overflow-y-auto">
-          {navGroups.map((group) => (
-            <div key={group.title} className="space-y-1">
+          {visibleNavGroups.map((group) => (
+            <div key={group.titleKey} className="space-y-1">
               {!isCollapsed && (
                 <p className="sidebar-muted px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.14em]">
-                  {group.title}
+                  {t(group.titleKey)}
                 </p>
               )}
               {group.items.map((item) => {
                 const Icon = item.icon;
+                const label = t(item.labelKey);
                 return (
                   <NavLink
                     key={item.to}
                     to={item.to}
                     end={item.end}
-                    title={isCollapsed ? item.label : undefined}
+                    title={isCollapsed ? label : undefined}
                     onClick={() => isMobile && setMobileOpen(false)}
                     className={({ isActive }) =>
                       `sidebar-link group relative flex items-center ${
@@ -246,10 +269,10 @@ export function Layout() {
                               : "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
                           }`}
                         />
-                        {!isCollapsed && <span className="truncate">{item.label}</span>}
+                        {!isCollapsed && <span className="truncate">{label}</span>}
                         {isCollapsed && (
                           <span className="pointer-events-none absolute left-full ml-3 z-50 whitespace-nowrap rounded-lg bg-[var(--text-primary)] px-2.5 py-1 text-xs font-medium text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
-                            {item.label}
+                            {label}
                           </span>
                         )}
                       </>
@@ -277,7 +300,7 @@ export function Layout() {
               ) : (
                 <>
                   <PanelLeftClose className="h-4 w-4 shrink-0" />
-                  <span>Collapse Sidebar</span>
+                  <span>{t("app.collapseSidebar")}</span>
                 </>
               )}
             </button>
@@ -287,13 +310,13 @@ export function Layout() {
             <button
               type="button"
               onClick={handleLogout}
-              title={isCollapsed ? "Sign Out" : undefined}
+              title={isCollapsed ? t("app.signOut") : undefined}
               className={`w-full flex items-center ${
                 isCollapsed ? "justify-center" : "gap-3 px-3.5"
               } sidebar-link h-9 rounded-[var(--radius-pill)] border border-[#ffffff30] text-xs font-medium transition`}
             >
               <LogOut className="h-3.5 w-3.5 shrink-0" />
-              {!isCollapsed && <span>Sign Out</span>}
+              {!isCollapsed && <span>{t("app.signOut")}</span>}
             </button>
           ) : (
             <NavLink
@@ -303,7 +326,7 @@ export function Layout() {
                 isCollapsed ? "px-2" : "px-4"
               }`}
             >
-              {isCollapsed ? "In" : "Staff Login"}
+              {isCollapsed ? "In" : t("app.staffLogin")}
             </NavLink>
           )}
         </div>
@@ -378,15 +401,16 @@ export function Layout() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSwitcher />
             {/* Quick Navigation Search */}
-            <form onSubmit={handleQuickJump} className="hidden lg:block relative w-56">
+            <form onSubmit={handleQuickJump} className="hidden xl:block relative w-52">
               <Search className="h-3.5 w-3.5 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={quickJump}
                 onChange={(e) => setQuickJump(e.target.value)}
-                aria-label="Jump to page" placeholder="Jump to page..."
+                aria-label="Jump to page" placeholder={t("app.jumpToPage")}
                 className="w-full h-9 rounded-[var(--radius-pill)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:bg-[var(--bg-surface)] focus:border-[var(--accent-primary)] focus:outline-none transition"
               />
             </form>

@@ -18,3 +18,5 @@ if (typeof globalThis.localStorage === "undefined" || typeof globalThis.localSto
     configurable: true,
   });
 }
+
+import "../i18n";

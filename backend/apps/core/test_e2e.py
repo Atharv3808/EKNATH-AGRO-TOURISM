@@ -82,10 +82,10 @@ def test_full_e2e_operations_billing_payment_and_reporting_flow(tmp_path):
     issue_res = client.post(reverse("invoice-issue", args=[inv_id]))
     assert issue_res.status_code == status.HTTP_200_OK
     assert issue_res.data["invoice_number"] == "EAT/2026-27/0001"
-    assert Decimal(issue_res.data["grand_total"]) == Decimal("4200.00")
-    assert Decimal(issue_res.data["balance_due"]) == Decimal("3200.00")
+    assert Decimal(issue_res.data["grand_total"]) == Decimal("4000.00")
+    assert Decimal(issue_res.data["balance_due"]) == Decimal("3000.00")
 
-    # 5. Record Final Payment -> Invoice PAID
+    # 5. Record Final Payment -> Invoice PAID & Booking Ledger synchronized
     pay_res = client.post(
         reverse("payment-list"),
         {
@@ -93,8 +93,8 @@ def test_full_e2e_operations_billing_payment_and_reporting_flow(tmp_path):
             "booking": bkg_id,
             "payment_type": "FINAL",
             "payment_method": "CASH",
-            "amount": "3200.00",
-            "allocations": [{"invoice": inv_id, "allocated_amount": "3200.00"}],
+            "amount": "3000.00",
+            "allocations": [{"invoice": inv_id, "allocated_amount": "3000.00"}],
         },
         format="json",
     )
@@ -107,8 +107,10 @@ def test_full_e2e_operations_billing_payment_and_reporting_flow(tmp_path):
     client.force_authenticate(user=acc)
     gst_rep = client.get(reverse("report-gst"))
     assert gst_rep.status_code == status.HTTP_200_OK
-    assert Decimal(gst_rep.data["summary"]["taxable_sales"]) == Decimal("4000.00")
-    assert Decimal(gst_rep.data["summary"]["cgst_total"]) == Decimal("100.00")
+    assert Decimal(gst_rep.data["summary"]["total_inclusive_sales"]) == Decimal("4000.00")
+    assert Decimal(gst_rep.data["summary"]["taxable_sales"]) == Decimal("3809.52")
+    assert Decimal(gst_rep.data["summary"]["cgst_total"]) == Decimal("95.24")
+    assert Decimal(gst_rep.data["summary"]["sgst_total"]) == Decimal("95.24")
 
     # 7. Verify backup retention cleanup helper
     old_file = tmp_path / "old_backup.sql.gz"

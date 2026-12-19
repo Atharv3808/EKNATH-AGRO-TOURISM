@@ -40,11 +40,42 @@ export function BookingDetailPage() {
     queryFn: () => apiFetch<BookingLedgerResponse>(`/bookings/${id}/ledger/`),
   });
 
+  const { data: gstPreview } = useQuery({
+    queryKey: ["booking-detail-gst-preview", id],
+    queryFn: () => apiFetch<{
+      items: {
+        booking_item: number;
+        sac_code: string;
+        gst_rate: string | null;
+        taxable_value?: string;
+        cgst_amount: string | null;
+        sgst_amount: string | null;
+        igst_amount: string | null;
+        line_total: string | null;
+        gst_rule_missing: boolean;
+      }[];
+      totals: {
+        taxable_amount: string;
+        cgst_amount: string;
+        sgst_amount: string;
+        igst_amount: string;
+        round_off_amount?: string;
+        grand_total: string;
+      };
+    }>(`/invoices/booking-preview/?booking_id=${id}`),
+    enabled: Boolean(id && booking && !["CANCELLED", "NO_SHOW"].includes(booking.status)),
+    retry: false,
+  });
+
   const refreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ["booking", id] });
     queryClient.invalidateQueries({ queryKey: ["booking-ledger", id] });
+    queryClient.invalidateQueries({ queryKey: ["booking-detail-gst-preview", id] });
     queryClient.invalidateQueries({ queryKey: ["bookings"] });
     queryClient.invalidateQueries({ queryKey: ["booking-dashboard"] });
+    queryClient.invalidateQueries({ queryKey: ["invoices"] });
+    queryClient.invalidateQueries({ queryKey: ["payments"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
   };
 
   const runAction = async (endpoint: string, body?: object) => {
@@ -162,20 +193,34 @@ export function BookingDetailPage() {
                     <th className="py-2.5">Description</th>
                     <th className="py-2.5">Resource</th>
                     <th className="py-2.5 text-right">Qty</th>
-                    <th className="py-2.5 text-right">Rate</th>
-                    <th className="py-2.5 text-right">Total</th>
+                    <th className="py-2.5 text-right">Inclusive Price</th>
+                    <th className="py-2.5 text-right">Included GST</th>
+                    <th className="py-2.5 text-right">Final Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {booking.items.map((it, i) => (
+                  {booking.items.map((it, i) => {
+                    const lineTax = gstPreview?.items.find((p) => p.booking_item === it.id);
+                    const taxAmt = lineTax && !lineTax.gst_rule_missing
+                      ? (Number(lineTax.cgst_amount || 0) + Number(lineTax.sgst_amount || 0) + Number(lineTax.igst_amount || 0)).toFixed(2)
+                      : null;
+                    return (
                     <tr key={it.id || i}>
                       <td className="py-3 font-medium text-[var(--text-primary)]">{it.description}</td>
                       <td className="py-3 text-[var(--text-secondary)]">{it.resource_name || "—"}</td>
                       <td className="py-3 text-right">{it.quantity}</td>
                       <td className="py-3 text-right">₹{it.unit_price}</td>
-                      <td className="py-3 text-right font-semibold">₹{it.line_total}</td>
+                      <td className="py-3 text-right text-xs text-[var(--text-secondary)]">
+                        {lineTax && !lineTax.gst_rule_missing ? (
+                          <span>{lineTax.gst_rate}%<span className="block">₹{taxAmt}</span></span>
+                        ) : "—"}
+                      </td>
+                      <td className="py-3 text-right font-semibold">
+                        ₹{lineTax && !lineTax.gst_rule_missing && lineTax.line_total ? lineTax.line_total : it.line_total}
+                      </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -230,7 +275,7 @@ export function BookingDetailPage() {
                 <div className="pt-1">
                   <Link to={`/invoices/new?booking=${booking.id}`}>
                     <PrimaryButton size="sm">
-                      <FilePlus2 className="h-3.5 w-3.5" /> Generate Invoice
+                      <FilePlus2 className="h-3.5 w-3.5" /> Generate Invoice from Booking
                     </PrimaryButton>
                   </Link>
                 </div>
@@ -413,9 +458,31 @@ export function BookingDetailPage() {
             <h2 className="text-base font-semibold text-[var(--text-primary)]">Booking Financial Ledger</h2>
             <div className="space-y-2 text-sm">
               <div className="flex justify-between">
-                <span className="text-[var(--text-secondary)]">Agreed Value</span>
+                <span className="text-[var(--text-secondary)]">Agreed Value (GST Inclusive)</span>
                 <span className="font-semibold">₹{ledger?.agreed_value || booking.agreed_value}</span>
               </div>
+              {gstPreview?.totals && Number(gstPreview.totals.grand_total) > 0 && (
+                <>
+                  <div className="flex justify-between text-xs text-[var(--text-secondary)]">
+                    <span>Taxable Value</span>
+                    <span>₹{Number(gstPreview.totals.taxable_amount || 0).toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-[var(--text-secondary)]">
+                    <span>Included GST (CGST+SGST+IGST)</span>
+                    <span>
+                      ₹{(
+                        Number(gstPreview.totals.cgst_amount || 0) +
+                        Number(gstPreview.totals.sgst_amount || 0) +
+                        Number(gstPreview.totals.igst_amount || 0)
+                      ).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-[var(--accent-primary)]">
+                    <span>Final Booking Value (GST Incl.)</span>
+                    <span>₹{Number(gstPreview.totals.grand_total).toFixed(2)}</span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between">
                 <span className="text-[var(--text-secondary)]">Advance Received</span>
                 <span>₹{ledger?.advance_received || booking.advance_received}</span>

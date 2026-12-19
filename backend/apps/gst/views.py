@@ -16,7 +16,7 @@ from apps.catalog.serializers import ServiceCategorySerializer
 from apps.core.audit import log_audit_event
 from apps.core.models import BusinessProfile
 
-from .engine import calculate_line_gst, find_applicable_approved_rule, round_currency
+from .engine import calculate_line_gst, find_applicable_approved_rule, round_currency, round_invoice_total
 from .models import GSTConfiguration, GSTRuleVersion, RuleApprovalStatus
 from .serializers import (
     GSTApproveSerializer,
@@ -34,7 +34,7 @@ class GSTConfigurationViewSet(viewsets.ModelViewSet):
     serializer_class = GSTConfigurationSerializer
     permission_classes = [ReadAllStaffWriteAdminOrAbove]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ["is_active", "supply_classification", "place_of_supply_rule"]
+    filterset_fields = ["is_active", "service_category", "supply_classification", "place_of_supply_rule"]
     search_fields = ["code", "name", "sac_code"]
     ordering_fields = ["code", "name"]
 
@@ -65,6 +65,11 @@ class GSTRuleVersionViewSet(viewsets.ModelViewSet):
             object_repr=str(rule),
             request=self.request,
         )
+
+    def perform_destroy(self, instance):
+        if instance.approval_status == RuleApprovalStatus.APPROVED:
+            raise ValidationError("Approved GST rules cannot be deleted. Retire the rule instead.")
+        super().perform_destroy(instance)
 
     def perform_update(self, serializer):
         if serializer.instance.approval_status == RuleApprovalStatus.APPROVED:
@@ -99,8 +104,6 @@ class GSTRuleVersionViewSet(viewsets.ModelViewSet):
         serializer = GSTApproveSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         reference = serializer.validated_data.get("legal_reference") or rule.legal_reference
-        if not reference.strip():
-            raise ValidationError("Record the reviewed notification or legal reference before approval.")
         rule.legal_reference = reference.strip()
         rule.verified_by_ca = serializer.validated_data["verified_by_ca"]
         rule.approval_status = RuleApprovalStatus.APPROVED
@@ -146,32 +149,50 @@ class GSTCalculatePreviewView(APIView):
         if d.get("configuration"):
             config = GSTConfiguration.objects.filter(pk=d["configuration"]).first()
 
+        svc = None
+        if d.get("service"):
+            from apps.catalog.models import Service
+            svc = Service.objects.select_related("category").filter(pk=d["service"]).first()
+
+        svc_cat_id = d.get("service_category") or (svc.category_id if svc else None)
+        sac_code = (d.get("sac_code") or "") or (svc.sac_code if svc else "")
+
         rule = find_applicable_approved_rule(
             configuration=config,
-            service_category_id=d.get("service_category"),
-            sac_code=d.get("sac_code", ""),
+            service_category_id=svc_cat_id,
+            sac_code=sac_code,
             unit_price=d["unit_price"],
         )
+
+        is_overridden = bool(d.get("is_tax_overridden"))
+        if is_overridden and not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
+            raise ValidationError("Only a manager or administrator can preview a tax override.")
 
         result = calculate_line_gst(
             quantity=d["quantity"],
             unit_price=d["unit_price"],
             discount_amount=d["discount_amount"],
-            gst_rate=d.get("gst_rate"),
-            is_tax_inclusive=d["is_tax_inclusive"],
+            gst_rate=d.get("gst_rate") if (is_overridden or rule is None) else None,
+            is_tax_inclusive=d.get("is_tax_inclusive", True),
             business_state_code=biz_state_code,
             customer_state_code=d["customer_state_code"],
-            customer_gstin=d.get("customer_gstin", ""),
+            customer_gstin=d.get("customer_gstin") or "",
             explicit_place_of_supply=d.get("explicit_place_of_supply") or None,
-            place_of_supply_rule=d["place_of_supply_rule"],
+            place_of_supply_rule=rule.configuration.place_of_supply_rule if rule else d["place_of_supply_rule"],
             supply_classification=d["supply_classification"],
-            sac_code=d.get("sac_code", ""),
+            sac_code=sac_code or (rule.configuration.sac_code if rule else ""),
             itc_eligible=d["itc_eligible"],
-            rule_version=rule,
+            rule_version=None if is_overridden else rule,
         )
 
         return Response(
             {
+                "item_code": svc.code if svc else "",
+                "service_name": svc.name if svc else "",
+                "gst_category_code": result.gst_category_code,
+                "gst_category_name": result.gst_category_name,
+                "is_tax_inclusive": result.is_tax_inclusive,
+                "inclusive_amount": str(result.inclusive_amount),
                 "taxable_value": str(result.taxable_value),
                 "gst_rate": str(result.gst_rate),
                 "cgst_rate": str(result.cgst_rate),
@@ -187,6 +208,8 @@ class GSTCalculatePreviewView(APIView):
                 "itc_eligible": result.itc_eligible,
                 "itc_warning_message": result.itc_warning_message,
                 "rule_version_id": result.rule_version_id,
+                "gst_rule_missing": rule is None and not is_overridden,
+                "requires_supply_confirmation": bool(rule and rule.configuration.requires_supply_confirmation),
                 "sac_code": result.sac_code,
                 "supply_classification": result.supply_classification,
             }
@@ -229,32 +252,44 @@ class GSTCalculateBatchView(APIView):
 
         for item in payload["items"]:
             config = None
+            svc = None
+            if item.get("service"):
+                from apps.catalog.models import Service
+                svc = Service.objects.select_related("category").filter(pk=item["service"]).first()
+            svc_cat_id = item.get("service_category") or (svc.category_id if svc else None)
+            sac_code = (item.get("sac_code") or "") or (svc.sac_code if svc else "")
+
             if item.get("configuration"):
-                config = GSTConfiguration.objects.filter(pk=item["configuration"]).first()
+                config = GSTConfiguration.objects.filter(pk=item["configuration"], is_active=True).first()
+                if not config:
+                    raise ValidationError({"configuration": "Select an active GST configuration."})
+                if svc_cat_id and config.service_category_id != svc_cat_id:
+                    raise ValidationError({"configuration": "GST configuration and service category must match."})
             rule = find_applicable_approved_rule(
                 configuration=config,
-                service_category_id=item.get("service_category"),
-                sac_code=item.get("sac_code", ""),
+                service_category_id=svc_cat_id,
+                sac_code=sac_code,
                 unit_price=item["unit_price"],
                 as_of_date=inv_date,
             )
-            if item.get("is_tax_overridden") and not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
+            is_overridden = bool(item.get("is_tax_overridden"))
+            if is_overridden and not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.ADMIN, RoleCode.MANAGER):
                 raise ValidationError("Only a manager or administrator can preview a tax override.")
             res = calculate_line_gst(
                 quantity=item["quantity"],
                 unit_price=item["unit_price"],
                 discount_amount=item["discount_amount"],
-                gst_rate=item.get("gst_rate") if rule is None or item.get("is_tax_overridden") else None,
-                is_tax_inclusive=item["is_tax_inclusive"],
+                gst_rate=item.get("gst_rate") if (rule is None or is_overridden) else None,
+                is_tax_inclusive=item.get("is_tax_inclusive", True),
                 business_state_code=biz_state_code,
                 customer_state_code=payload["customer_state_code"],
-                customer_gstin=payload.get("customer_gstin", ""),
+                customer_gstin=payload.get("customer_gstin") or "",
                 explicit_place_of_supply=payload.get("explicit_place_of_supply") or None,
-                place_of_supply_rule=item["place_of_supply_rule"],
+                place_of_supply_rule=rule.configuration.place_of_supply_rule if rule else item["place_of_supply_rule"],
                 supply_classification=item["supply_classification"],
-                sac_code=item.get("sac_code", ""),
+                sac_code=sac_code or (rule.configuration.sac_code if rule else ""),
                 itc_eligible=item["itc_eligible"],
-                rule_version=rule,
+                rule_version=None if is_overridden else rule,
             )
             taxable_total += res.taxable_value
             cgst_total += res.cgst_amount
@@ -263,6 +298,12 @@ class GSTCalculateBatchView(APIView):
             grand_total += res.line_total
             line_results.append(
                 {
+                    "item_code": svc.code if svc else "",
+                    "service_name": svc.name if svc else "",
+                    "gst_category_code": res.gst_category_code,
+                    "gst_category_name": res.gst_category_name,
+                    "is_tax_inclusive": res.is_tax_inclusive,
+                    "inclusive_amount": str(res.inclusive_amount),
                     "taxable_value": str(res.taxable_value),
                     "gst_rate": str(res.gst_rate),
                     "cgst_rate": str(res.cgst_rate),
@@ -279,10 +320,12 @@ class GSTCalculateBatchView(APIView):
                     "itc_warning_message": res.itc_warning_message,
                     "rule_version_id": res.rule_version_id,
                     "gst_rule_missing": rule is None and not item.get("is_tax_overridden"),
+                    "requires_supply_confirmation": bool(rule and rule.configuration.requires_supply_confirmation),
                     "sac_code": res.sac_code,
                 }
             )
 
+        payable_total, round_off = round_invoice_total(grand_total)
         return Response(
             {
                 "lines": line_results,
@@ -292,7 +335,8 @@ class GSTCalculateBatchView(APIView):
                     "sgst_amount": str(round_currency(sgst_total)),
                     "igst_amount": str(round_currency(igst_total)),
                     "total_tax": str(round_currency(cgst_total + sgst_total + igst_total)),
-                    "grand_total": str(round_currency(grand_total)),
+                    "round_off_amount": str(round_off),
+                    "grand_total": str(payable_total),
                 },
             }
         )

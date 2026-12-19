@@ -1,12 +1,12 @@
 import uuid
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from apps.core.audit import log_audit_event
 from apps.core.models import BusinessProfile, BusinessSettings, FinancialYear
-from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule, round_currency
+from apps.gst.engine import calculate_line_gst, find_applicable_approved_rule, round_currency, round_invoice_total
 from apps.gst.models import GSTRuleVersion, PlaceOfSupplyRule
 
 from .models import (
@@ -44,8 +44,7 @@ def recalculate_invoice_totals(invoice: Invoice) -> Invoice:
         igst_total += it.igst_amount
         line_sum += it.line_total
 
-    rounded_grand = line_sum.quantize(Decimal("1"), rounding=ROUND_HALF_UP).quantize(Decimal("0.01"))
-    round_off = round_currency(rounded_grand - line_sum)
+    rounded_grand, round_off = round_invoice_total(line_sum)
 
     invoice.subtotal_amount = round_currency(subtotal)
     invoice.discount_amount = round_currency(discount_total)
@@ -122,6 +121,18 @@ def issue_invoice(invoice: Invoice, user) -> Invoice:
 
     invoice.issued_at = timezone.now()
     invoice.issued_by = user
+    cust = invoice.customer
+    cust_addr_parts = [p for p in [cust.address, cust.city, cust.state] if p]
+    invoice.customer_snapshot = {
+        "name": cust.name,
+        "mobile": cust.mobile,
+        "alternate_mobile": getattr(cust, "alternate_mobile", ""),
+        "email": cust.email,
+        "address": ", ".join(cust_addr_parts),
+        "gstin": cust.gstin or "",
+        "state": cust.state,
+        "state_code": cust.state_code,
+    }
     tpl = InvoiceTemplateConfig.get_active()
     invoice.template_snapshot = tpl.to_snapshot()
     if profile and not invoice.terms_and_conditions:
@@ -133,6 +144,7 @@ def issue_invoice(invoice: Invoice, user) -> Invoice:
             "issued_at",
             "issued_by",
             "terms_and_conditions",
+            "customer_snapshot",
             "template_snapshot",
             "updated_at",
         ]
@@ -144,6 +156,8 @@ def issue_invoice(invoice: Invoice, user) -> Invoice:
         rules_snapshot.append(
             {
                 "invoice_item_id": item.id,
+                "tax_adjustment_for": item.tax_adjustment_for_id,
+                "tax_adjustment_base": str(item.tax_adjustment_base),
                 "description": item.description,
                 "sac_code": item.sac_code,
                 "gst_rate": str(item.gst_rate),
@@ -182,6 +196,10 @@ def issue_invoice(invoice: Invoice, user) -> Invoice:
 def cancel_invoice(invoice: Invoice, user, reason: str) -> Invoice:
     if invoice.status in (InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED):
         raise ValidationError(f"Cannot cancel invoice in '{invoice.status}' status.")
+    if invoice.items.filter(tax_adjustments__isnull=False).exclude(
+        tax_adjustments__invoice__status=InvoiceStatus.CANCELLED
+    ).exists():
+        raise ValidationError("Cancel linked GST adjustment notes before cancelling this invoice.")
     if invoice.paid_amount > 0:
         raise ValidationError(
             "Invoice has recorded payments. Issue a Credit Note and refund instead of cancelling."
@@ -215,6 +233,7 @@ def duplicate_invoice_as_draft(source: Invoice, user) -> Invoice:
         booking=source.booking,
         status=InvoiceStatus.DRAFT,
         invoice_date=timezone.localdate(),
+        place_of_supply_override=source.place_of_supply_override,
         place_of_supply_state=source.place_of_supply_state,
         place_of_supply_state_code=source.place_of_supply_state_code,
         supply_type=source.supply_type,

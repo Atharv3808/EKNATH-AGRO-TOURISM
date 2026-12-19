@@ -11,7 +11,6 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
-    HRFlowable,
     Image as RLImage,
     Paragraph,
     SimpleDocTemplate,
@@ -25,6 +24,15 @@ from .models import Invoice, InvoiceTemplateConfig, InvoiceType
 _FONT_REGULAR = "Helvetica"
 _FONT_BOLD = "Helvetica-Bold"
 _FONTS_REGISTERED = False
+
+# Modern corporate slate & golden-amber palette matching the uploaded design
+_SLATE = colors.HexColor("#333C48")
+_SLATE_DARK = colors.HexColor("#262E38")
+_GOLD = colors.HexColor("#F5B841")
+_BORDER = colors.HexColor("#3D4652")
+_TEXT_MAIN = colors.HexColor("#262E38")
+_TEXT_MUTED = colors.HexColor("#64748B")
+_LIGHT_LINE = colors.HexColor("#E2E8F0")
 
 
 def _register_bilingual_fonts() -> tuple[str, str]:
@@ -118,15 +126,6 @@ def _format_inr(value: Decimal | str | int | float | None) -> str:
     return f"{sign}{formatted_int}.{frac_part}"
 
 
-def _safe_hex_color(value: str | None, fallback: str = "#7F1D1D") -> colors.Color:
-    try:
-        if value and value.startswith("#") and len(value) in (4, 7):
-            return colors.HexColor(value)
-    except Exception:
-        pass
-    return colors.HexColor(fallback)
-
-
 def _load_image_flowable(path_str: str | None, max_w_mm: float, max_h_mm: float):
     if not path_str or not Path(path_str).exists():
         return None
@@ -143,9 +142,95 @@ def _load_image_flowable(path_str: str | None, max_w_mm: float, max_h_mm: float)
         return None
 
 
-def generate_invoice_pdf_bytes(invoice: Invoice) -> bytes:
-    """Generate an A4 portrait PDF matching the reference invoice & saved template snapshot."""
+def _draw_page_chrome(canvas, doc, cfg: dict, font_reg: str, font_bold: str):
+    """Draw the signature golden bars, layered quarter-circle corner arcs, and contact footer."""
+    page_w, page_h = A4
+    bar_h = 3.2 * mm
+
+    canvas.saveState()
+
+    # White background
+    canvas.setFillColor(colors.white)
+    canvas.rect(0, 0, page_w, page_h, stroke=0, fill=1)
+
+    # Top-right layered vector arcs (clipped cleanly below the top gold bar)
+    canvas.saveState()
+    top_clip = canvas.beginPath()
+    top_clip.rect(page_w - 75 * mm, page_h - bar_h - 42 * mm, 75 * mm, 42 * mm)
+    canvas.clipPath(top_clip, stroke=0, fill=0)
+    canvas.setLineWidth(1.5)
+    canvas.setStrokeColor(colors.white)
+    top_y = page_h - bar_h
+    canvas.setFillColor(_GOLD)
+    canvas.circle(page_w - 22 * mm, top_y + 4 * mm, 32 * mm, stroke=0, fill=1)
+    canvas.setFillColor(_SLATE)
+    canvas.circle(page_w - 37 * mm, top_y + 8 * mm, 30 * mm, stroke=1, fill=1)
+    canvas.setFillColor(_GOLD)
+    canvas.circle(page_w - 8 * mm, top_y - 6 * mm, 25 * mm, stroke=1, fill=1)
+    canvas.setFillColor(_SLATE_DARK)
+    canvas.circle(page_w - 5 * mm, top_y + 3 * mm, 27 * mm, stroke=1, fill=1)
+    canvas.restoreState()
+
+    # Bottom-left layered vector arcs (clipped cleanly above the bottom gold bar)
+    canvas.saveState()
+    bot_clip = canvas.beginPath()
+    bot_clip.rect(0, bar_h, 78 * mm, 42 * mm)
+    canvas.clipPath(bot_clip, stroke=0, fill=0)
+    canvas.setLineWidth(1.5)
+    canvas.setStrokeColor(colors.white)
+    canvas.setFillColor(_GOLD)
+    canvas.circle(19 * mm, bar_h + 1 * mm, 34 * mm, stroke=0, fill=1)
+    canvas.setFillColor(_SLATE)
+    canvas.circle(33 * mm, bar_h - 4 * mm, 31 * mm, stroke=1, fill=1)
+    canvas.setFillColor(_SLATE_DARK)
+    canvas.circle(2 * mm, bar_h, 24 * mm, stroke=1, fill=1)
+    canvas.setFillColor(_GOLD)
+    canvas.circle(40 * mm, bar_h - 7 * mm, 20 * mm, stroke=1, fill=1)
+    canvas.restoreState()
+
+    # Top and bottom thin golden accent bars
+    canvas.setFillColor(_GOLD)
+    canvas.rect(0, page_h - bar_h, page_w, bar_h, stroke=0, fill=1)
+    canvas.rect(0, 0, page_w, bar_h, stroke=0, fill=1)
+
+    # Bottom-right clean contact strip (only configured values)
+    mobile = (cfg.get("mobile") or "").strip()
+    email = (cfg.get("email") or "").strip()
+    address = (cfg.get("address") or "").strip()
+
+    contact_x1 = 82 * mm
+    contact_x2 = 140 * mm
+    row1_y = 18 * mm
+    row2_y = 11 * mm
+
+    def _dot_label(x: float, y: float, badge: str, text: str, max_chars: int = 58):
+        if not text:
+            return
+        canvas.setFillColor(_SLATE)
+        canvas.circle(x + 2 * mm, y + 1 * mm, 2.1 * mm, stroke=0, fill=1)
+        canvas.setFillColor(colors.white)
+        canvas.setFont(font_bold, 5.2)
+        canvas.drawCentredString(x + 2 * mm, y - 0.5 * mm, badge)
+        canvas.setFillColor(_TEXT_MUTED)
+        canvas.setFont(font_reg, 7.2)
+        display = text if len(text) <= max_chars else text[: max_chars - 1] + "…"
+        canvas.drawString(x + 5.8 * mm, y - 0.8 * mm, display)
+
+    if mobile:
+        _dot_label(contact_x1, row1_y, "P", mobile, 26)
+    if email:
+        _dot_label(contact_x2, row1_y, "M", email, 34)
+    if address:
+        _dot_label(contact_x1, row2_y, "A", address, 74)
+
+    canvas.restoreState()
+
+
+def generate_invoice_pdf_bytes(invoice: Invoice, lang: str = "en") -> bytes:
+    """Generate an A4 portrait PDF matching the modern slate & golden-amber invoice design."""
     font_reg, font_bold = _register_bilingual_fonts()
+    is_mr = lang == "mr"
+    from .utils import amount_to_marathi_words
 
     # Use historical snapshot for issued invoices; live active template for drafts
     if getattr(invoice, "template_snapshot", None):
@@ -153,406 +238,391 @@ def generate_invoice_pdf_bytes(invoice: Invoice) -> bytes:
     else:
         cfg = InvoiceTemplateConfig.get_active().to_snapshot()
 
-    margin_map = {"compact": 10 * mm, "normal": 13 * mm, "relaxed": 17 * mm}
-    margin = margin_map.get(cfg.get("page_margin", "normal"), 13 * mm)
-    content_width = A4[0] - (2 * margin)
+    left_margin = 16 * mm
+    right_margin = 16 * mm
+    top_margin = 18 * mm
+    bottom_margin = 30 * mm
+    content_width = A4[0] - left_margin - right_margin
 
-    size_delta = {"sm": -0.8, "md": 0.0, "lg": 0.8}.get(cfg.get("font_size", "md"), 0.0)
-    base_fs = 8.8 + size_delta
+    size_delta = {"sm": -0.6, "md": 0.0, "lg": 0.6}.get(cfg.get("font_size", "md"), 0.0)
+    base_fs = 8.4 + size_delta
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        rightMargin=margin,
-        leftMargin=margin,
-        topMargin=margin,
-        bottomMargin=margin,
+        rightMargin=right_margin,
+        leftMargin=left_margin,
+        topMargin=top_margin,
+        bottomMargin=bottom_margin,
     )
 
-    ink_primary = colors.HexColor("#111827")
-    ink_secondary = colors.HexColor("#6B7280")
-    accent = _safe_hex_color(cfg.get("primary_color"), "#7F1D1D")
-    border_col = (
-        colors.HexColor("#D1D5DB")
-        if cfg.get("border_style", "classic") == "classic"
-        else colors.HexColor("#ECEEF2")
+    style_brand = ParagraphStyle(
+        "Brand", fontName=font_bold, fontSize=15 + size_delta, leading=19, alignment=TA_LEFT, textColor=_SLATE
     )
-    cream_tint = colors.HexColor("#FFFBF5")
-    soft_bg = colors.HexColor("#F9FAFB")
-
-    align_map = {"left": TA_LEFT, "center": TA_CENTER, "right": TA_RIGHT}
-    biz_align = align_map.get(cfg.get("business_name_alignment", "center"), TA_CENTER)
-
-    style_mr = ParagraphStyle(
-        "BizMr", fontName=font_bold, fontSize=12 + size_delta, leading=16, alignment=biz_align, textColor=ink_primary
+    style_brand_mr = ParagraphStyle(
+        "BrandMr", fontName=font_bold, fontSize=10 + size_delta, leading=14, alignment=TA_LEFT, textColor=_TEXT_MUTED
     )
-    style_en = ParagraphStyle(
-        "BizEn", fontName=font_bold, fontSize=14 + size_delta, leading=18, alignment=biz_align, textColor=accent
+    style_tagline = ParagraphStyle(
+        "Tagline", fontName=font_reg, fontSize=6.8 + size_delta, leading=9.5, alignment=TA_LEFT, textColor=_TEXT_MUTED
     )
-    style_meta = ParagraphStyle(
-        "BizMeta", fontName=font_reg, fontSize=8.5 + size_delta, leading=12.5, alignment=biz_align, textColor=ink_secondary
+    style_title = ParagraphStyle(
+        "InvTitle", fontName=font_reg, fontSize=24 + size_delta, leading=28, alignment=TA_RIGHT, textColor=_SLATE
     )
     style_body = ParagraphStyle(
-        "Body", fontName=font_reg, fontSize=base_fs, leading=12.5, alignment=TA_LEFT, textColor=ink_primary
+        "Body", fontName=font_reg, fontSize=base_fs, leading=12, alignment=TA_LEFT, textColor=_TEXT_MAIN
     )
-    style_body_right = ParagraphStyle(
-        "BodyRight", parent=style_body, alignment=TA_RIGHT
+    style_body_b = ParagraphStyle(
+        "BodyB", parent=style_body, fontName=font_bold
     )
-    style_body_center = ParagraphStyle(
-        "BodyCenter", parent=style_body, alignment=TA_CENTER
+    style_body_r = ParagraphStyle(
+        "BodyR", parent=style_body, alignment=TA_RIGHT
+    )
+    style_body_c = ParagraphStyle(
+        "BodyC", parent=style_body, alignment=TA_CENTER
     )
     style_muted = ParagraphStyle(
-        "Muted", fontName=font_reg, fontSize=7.5 + size_delta, leading=10.5, alignment=TA_LEFT, textColor=ink_secondary
+        "Muted", fontName=font_reg, fontSize=7.2 + size_delta, leading=10, alignment=TA_LEFT, textColor=_TEXT_MUTED
     )
-
-    elements = []
-
-    # 1. Business Header (with Logo Area)
-    logo_dim_map = {"sm": (22, 16), "md": (30, 22), "lg": (38, 28)}
-    lw, lh = logo_dim_map.get(cfg.get("logo_size", "md"), (30, 22))
-    logo_flow = _load_image_flowable(cfg.get("logo_path"), lw, lh) if cfg.get("show_logo", True) else None
-
-    header_lines = []
-    if cfg.get("show_marathi_name", True) and cfg.get("business_name_mr"):
-        header_lines.append(Paragraph(escape(cfg["business_name_mr"]), style_mr))
-    header_lines.append(Paragraph(escape(cfg.get("business_name_en", "EKNATH AGRO TOURISM, LONAND")), style_en))
-    header_lines.append(
-        Paragraph(
-            f"<font color='#111827'><b>{escape(cfg.get('legal_entity_name', 'SHELKE UDAYOG SAMUHA LONAND'))}</b></font><br/>"
-            f"{escape(cfg.get('address', ''))}<br/>"
-            f"Mobile: {escape(cfg.get('mobile', '8689800199'))}"
-            + (f" &nbsp;|&nbsp; Email: {escape(cfg['email'])}" if cfg.get("email") else ""),
-            style_meta,
-        )
+    style_th = ParagraphStyle(
+        "TH", fontName=font_bold, fontSize=base_fs, leading=11, alignment=TA_LEFT, textColor=colors.white
     )
-
-    if logo_flow and cfg.get("header_layout", "classic_split") != "centered":
-        logo_cell = logo_flow
-        if cfg.get("logo_alignment") == "right":
-            hdr_table = Table([[header_lines, logo_cell]], colWidths=[content_width - 38 * mm, 38 * mm])
-        else:
-            hdr_table = Table([[logo_cell, header_lines]], colWidths=[38 * mm, content_width - 38 * mm])
-        hdr_table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("PADDING", (0, 0), (-1, -1), 2)]))
-        elements.append(hdr_table)
-    else:
-        if logo_flow:
-            logo_flow.hAlign = cfg.get("logo_alignment", "center").upper()
-            elements.append(logo_flow)
-            elements.append(Spacer(1, 2 * mm))
-        for item in header_lines:
-            elements.append(item)
-
-    elements.append(Spacer(1, 2.5 * mm))
-    elements.append(HRFlowable(width="100%", thickness=1.2, color=accent))
-    elements.append(Spacer(1, 2 * mm))
-
-    # 2. Prominent Centered Invoice Title Banner
-    inv_title = cfg.get("invoice_title", "TAX INVOICE / कर बीजक")
-    if invoice.invoice_type == InvoiceType.CREDIT_NOTE:
-        inv_title = "CREDIT NOTE / जमा चिठ्ठी"
-    elif invoice.invoice_type == InvoiceType.DEBIT_NOTE:
-        inv_title = "DEBIT NOTE / नावे चिठ्ठी"
-
-    banner = Table(
-        [[Paragraph(f"<b>{escape(inv_title)}</b>", ParagraphStyle("Banner", fontName=font_bold, fontSize=11 + size_delta, alignment=TA_CENTER, textColor=colors.white))]],
-        colWidths=[76 * mm],
-    )
-    banner.hAlign = "CENTER"
-    banner.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), accent),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-            ]
-        )
-    )
-    elements.append(banner)
-    elements.append(Spacer(1, 3.5 * mm))
-
-    # 3. Customer & Invoice Metadata + GSTIN Pill Bar
-    cust = invoice.customer
-    cust_addr_parts = [p for p in [cust.address, cust.city, cust.state] if p]
-    cust_addr = ", ".join(cust_addr_parts) if cust_addr_parts else "-"
-    inv_no = invoice.invoice_number or invoice.draft_reference
-    inv_date = invoice.invoice_date.strftime("%d/%m/%Y")
-
-    left_meta = f"<b>Customer Name :</b> {escape(cust.name)}<br/>"
-    if cfg.get("show_customer_address", True):
-        left_meta += f"<b>Address :</b> {escape(cust_addr)}<br/>"
-    if cust.mobile:
-        left_meta += f"<b>Mobile :</b> {escape(cust.mobile)}"
-
-    right_meta = (
-        f"<b>Invoice No. :</b> {escape(inv_no)}<br/>"
-        f"<b>Invoice Date :</b> {escape(inv_date)}<br/>"
-        f"<b>Place of Supply :</b> {escape(invoice.place_of_supply_state)} ({escape(invoice.place_of_supply_state_code)})"
-    )
-
-    meta_table = Table(
-        [[Paragraph(left_meta, style_body), Paragraph(right_meta, style_body)]],
-        colWidths=[content_width * 0.60, content_width * 0.40],
-    )
-    meta_table.setStyle(
-        TableStyle(
-            [
-                ("LINEBEFORE", (1, 0), (1, 0), 0.75, border_col),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-            ]
-        )
-    )
-    elements.append(meta_table)
-    elements.append(Spacer(1, 2.5 * mm))
-
-    # GSTIN Bar (matching reference image)
-    our_gstin_text = f"<b>Our GSTIN :</b> {escape(cfg.get('gstin', '27ADGFS3125H1Z4'))}"
-    if cfg.get("pan_number"):
-        our_gstin_text += f" &nbsp;|&nbsp; <b>PAN No. :</b> {escape(cfg['pan_number'])}"
-
-    gstin_cells = [Paragraph(our_gstin_text, style_body)]
-    gstin_widths = [content_width]
-    if cfg.get("show_customer_gstin", True):
-        gstin_cells.append(
-            Paragraph(f"<b>Customer GSTIN :</b> {escape(cust.gstin or 'Unregistered')}", style_body)
-        )
-        gstin_widths = [content_width * 0.58, content_width * 0.42]
-
-    gstin_bar = Table([gstin_cells], colWidths=gstin_widths)
-    gstin_bar.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), cream_tint),
-                ("BOX", (0, 0), (-1, -1), 0.6, border_col),
-                ("INNERGRID", (0, 0), (-1, -1), 0.6, border_col),
-                ("PADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    elements.append(gstin_bar)
-    elements.append(Spacer(1, 3.5 * mm))
-
-    # 4. Items Table
-    th_color = colors.white if cfg.get("table_header_style", "solid") == "solid" else ink_primary
-    th_bg = accent if cfg.get("table_header_style", "solid") == "solid" else cream_tint
-    style_th = ParagraphStyle("TH", fontName=font_bold, fontSize=base_fs, leading=11, alignment=TA_LEFT, textColor=th_color)
     style_th_c = ParagraphStyle("THC", parent=style_th, alignment=TA_CENTER)
     style_th_r = ParagraphStyle("THR", parent=style_th, alignment=TA_RIGHT)
 
-    if cfg.get("use_bilingual_table_headers", True):
-        headers = ["अ.क्र.", "सेवेचा तपशील", "प्रमाण", "दर ₹", "करासह रक्कम ₹"]
-    else:
-        headers = ["Sr. No.", "Description", "Qty", "Rate (₹)", "Incl. GST (₹)"]
+    elements = []
 
+    # 1. Brand Header (Left side; right corner cleared for vector arcs)
+    logo_flow = _load_image_flowable(cfg.get("logo_path"), 18, 16) if cfg.get("show_logo", True) else None
+    brand_stack = [Paragraph(escape(cfg.get("business_name_en", "Eknath Agro Tourism")), style_brand)]
+    if cfg.get("show_marathi_name", True) and cfg.get("business_name_mr"):
+        brand_stack.append(Paragraph(escape(cfg["business_name_mr"]), style_brand_mr))
+    if cfg.get("legal_entity_name"):
+        brand_stack.append(Paragraph(escape(cfg["legal_entity_name"].upper()), style_tagline))
+
+    if logo_flow:
+        hdr_tbl = Table([[logo_flow, brand_stack]], colWidths=[21 * mm, content_width - 78 * mm])
+        hdr_tbl.hAlign = "LEFT"
+        hdr_tbl.setStyle(
+            TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("PADDING", (0, 0), (-1, -1), 0)])
+        )
+        elements.append(hdr_tbl)
+    else:
+        badge = Table(
+            [[Paragraph("<b>EA</b>", ParagraphStyle("EA", fontName=font_bold, fontSize=11, alignment=TA_CENTER, textColor=_SLATE))]],
+            colWidths=[12 * mm],
+            rowHeights=[12 * mm],
+        )
+        badge.setStyle(
+            TableStyle(
+                [
+                    ("BOX", (0, 0), (-1, -1), 1.6, _SLATE),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                ]
+            )
+        )
+        hdr_tbl = Table([[badge, brand_stack]], colWidths=[16 * mm, content_width - 73 * mm])
+        hdr_tbl.hAlign = "LEFT"
+        hdr_tbl.setStyle(
+            TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("LEFTPADDING", (0, 0), (0, 0), 0),
+                    ("LEFTPADDING", (1, 0), (1, 0), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ]
+            )
+        )
+        elements.append(hdr_tbl)
+
+    elements.append(Spacer(1, 10 * mm))
+
+    # 2. Invoice To (Left) & INVOICE Title + Meta (Right)
+    cust = invoice.customer
+    snap = invoice.customer_snapshot or {}
+    cust_name = snap.get("name") or cust.name
+    cust_mobile = snap.get("mobile") or cust.mobile
+    cust_gstin = snap["gstin"] if "gstin" in snap else (cust.gstin or "")
+    if "address" in snap:
+        cust_addr = snap["address"] or ""
+    else:
+        cust_addr_parts = [p for p in [cust.address, cust.city, cust.state] if p]
+        cust_addr = ", ".join(cust_addr_parts)
+
+    inv_no = invoice.invoice_number or invoice.draft_reference
+    inv_date = invoice.invoice_date.strftime("%d / %m / %Y")
+
+    inv_title = "कर बीजक" if is_mr else "INVOICE"
+    if invoice.invoice_type == InvoiceType.CREDIT_NOTE:
+        inv_title = "जमा चिठ्ठी" if is_mr else "CREDIT NOTE"
+    elif invoice.invoice_type == InvoiceType.DEBIT_NOTE:
+        inv_title = "नावे चिठ्ठी" if is_mr else "DEBIT NOTE"
+
+    left_meta_lines = [
+        f"<b>{'ग्राहक :' if is_mr else 'Invoice to:'}</b>",
+        f"<font size='{10.5 + size_delta}'><b>{escape(cust_name)}</b></font>",
+    ]
+    if cfg.get("show_customer_address", True) and cust_addr:
+        left_meta_lines.append(f"<font color='#64748B'>{escape(cust_addr)}</font>")
+    if cust_mobile:
+        left_meta_lines.append(f"<b>{'मोबाईल:' if is_mr else 'Phone:'}</b> {escape(cust_mobile)}")
+    if cfg.get("show_customer_gstin", True) and cust_gstin:
+        left_meta_lines.append(f"<b>{'ग्राहक GSTIN:' if is_mr else 'Customer GSTIN:'}</b> {escape(cust_gstin)}")
+
+    meta_rows = [
+        [Paragraph(f"<b>{'बिल क्र.' if is_mr else 'Invoice #'}</b>", style_body), Paragraph(escape(inv_no), style_body_r)],
+        [Paragraph(f"<b>{'दिनांक' if is_mr else 'Date'}</b>", style_body), Paragraph(escape(inv_date), style_body_r)],
+        [Paragraph(f"<b>{'पुरवठा राज्य' if is_mr else 'Place of Supply'}</b>", style_body), Paragraph(f"{escape(invoice.place_of_supply_state)} ({escape(invoice.place_of_supply_state_code)})", style_body_r)],
+    ]
+    our_gstin = (cfg.get("gstin") or "").strip()
+    if our_gstin:
+        meta_rows.append([Paragraph("<b>GSTIN</b>", style_body), Paragraph(escape(our_gstin), style_body_r)])
+    if (cfg.get("pan_number") or "").strip():
+        meta_rows.append([Paragraph("<b>PAN</b>", style_body), Paragraph(escape(cfg["pan_number"].strip()), style_body_r)])
+
+    meta_right_tbl = Table(meta_rows, colWidths=[26 * mm, 38 * mm])
+    meta_right_tbl.hAlign = "RIGHT"
+    meta_right_tbl.setStyle(
+        TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 1),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+
+    top_split = Table(
+        [
+            [
+                Paragraph("<br/>".join(left_meta_lines), style_body),
+                [Paragraph(escape(inv_title), style_title), Spacer(1, 2 * mm), meta_right_tbl],
+            ]
+        ],
+        colWidths=[content_width * 0.56, content_width * 0.44],
+    )
+    top_split.setStyle(
+        TableStyle([("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("PADDING", (0, 0), (-1, -1), 0)])
+    )
+    elements.append(top_split)
+    elements.append(Spacer(1, 6 * mm))
+
+    # 3. Items Table + Attached Totals Grid (exact column widths matching reference)
+    col_no = content_width * 0.08
+    col_desc = content_width * 0.44
+    col_qty = content_width * 0.10
+    col_price = content_width * 0.19
+    col_total = content_width * 0.19
+    col_widths = [col_no, col_desc, col_qty, col_price, col_total]
+
+    headers = (
+        ["क्र.", "सेवेचा तपशील", "प्रमाण", "दर", "एकूण"]
+        if is_mr
+        else ["No", "Item Description", "Qty", "Price", "Total"]
+    )
     rows = [
         [
             Paragraph(headers[0], style_th_c),
             Paragraph(headers[1], style_th),
-            Paragraph(headers[2], style_th_r),
+            Paragraph(headers[2], style_th_c),
             Paragraph(headers[3], style_th_r),
             Paragraph(headers[4], style_th_r),
         ]
     ]
 
-    for idx, item in enumerate(invoice.items.all(), start=1):
+    db_items = list(invoice.items.select_related("tax_adjustment_for__invoice").all())
+    for idx, item in enumerate(db_items, start=1):
         meta_bits = []
         if cfg.get("show_sac_code", True) and item.sac_code:
-            meta_bits.append(f"SAC: {escape(item.sac_code)}")
-        meta_bits.append(f"GST: {item.gst_rate}%")
-        if item.igst_amount:
-            meta_bits.append(f"IGST: Rs {_format_inr(item.igst_amount)}")
+            meta_bits.append(f"SAC {escape(item.sac_code)}")
+        meta_bits.append(f"GST {item.gst_rate}%")
+        if item.tax_adjustment_for_id:
+            meta_bits.append(f"Original base Rs {_format_inr(item.tax_adjustment_base)}")
+            meta_bits.append(f"Ref: {escape(item.tax_adjustment_for.invoice.invoice_number or '')}")
         else:
-            meta_bits.append(f"CGST: Rs {_format_inr(item.cgst_amount)}")
-            meta_bits.append(f"SGST: Rs {_format_inr(item.sgst_amount)}")
-        desc_html = f"<b>{escape(item.description)}</b><br/><font size='7.2' color='#6B7280'>{' • '.join(meta_bits)}</font>"
+            meta_bits.append(f"Taxable ₹{_format_inr(item.taxable_value)}")
+        if item.igst_amount:
+            meta_bits.append(f"IGST ₹{_format_inr(item.igst_amount)}")
+        else:
+            meta_bits.append(f"CGST ₹{_format_inr(item.cgst_amount)}")
+            meta_bits.append(f"SGST ₹{_format_inr(item.sgst_amount)}")
+        desc_html = f"<b>{escape(item.description)}</b><br/><font size='6.8' color='#64748B'>{' • '.join(meta_bits)}</font>"
+        qty_str = f"{Decimal(str(item.quantity)):.0f}" if Decimal(str(item.quantity)) % 1 == 0 else f"{item.quantity}"
         rows.append(
             [
-                Paragraph(str(idx), style_body_center),
+                Paragraph(str(idx), style_body_c),
                 Paragraph(desc_html, style_body),
-                Paragraph(f"{item.quantity}", style_body_right),
-                Paragraph(f"₹{_format_inr(item.unit_price)}", style_body_right),
-                Paragraph(f"₹{_format_inr(item.line_total)}", style_body_right),
+                Paragraph(qty_str, style_body_c),
+                Paragraph(f"₹{_format_inr(item.unit_price)}", style_body_r),
+                Paragraph(f"<b>₹{_format_inr(item.line_total)}</b>", style_body_r),
             ]
         )
 
-    items_table = Table(
-        rows,
-        colWidths=[15 * mm, content_width - 89 * mm, 20 * mm, 25 * mm, 29 * mm],
-        repeatRows=1,
-    )
-    items_table.setStyle(
+    # Pad blank rows so short invoices preserve the clean balanced A4 grid
+    filler_count = max(0, 7 - len(db_items))
+    for _ in range(filler_count):
+        rows.append(["", "", "", "", ""])
+
+    items_tbl = Table(rows, colWidths=col_widths, repeatRows=1, rowHeights=[8 * mm] + [None] * len(db_items) + [7 * mm] * filler_count)
+    items_tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), th_bg),
-                ("GRID", (0, 0), (-1, -1), 0.6, border_col),
-                ("BOX", (0, 0), (-1, -1), 0.9, accent),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 6),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ("BACKGROUND", (0, 0), (-1, 0), _SLATE),
+                ("GRID", (0, 0), (-1, -1), 0.7, _BORDER),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("VALIGN", (0, 0), (-1, 0), "MIDDLE"),
+                ("TOPPADDING", (0, 1), (-1, -1), 4.5),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 4.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
             ]
         )
     )
-    elements.append(items_table)
-    elements.append(Spacer(1, 4 * mm))
+    elements.append(items_tbl)
 
-    # 5. Lower Two-Column Summary (Left: Bank Details + Payment Summary; Right: GST Breakdown + Amount in Words)
-    left_blocks = []
-    if cfg.get("show_bank_details", True):
-        bank_html = (
-            f"<font color='{accent.hexval()}'><b>Bank Details :</b></font><br/>"
-            f"<b>Bank :</b> {escape(cfg.get('bank_name') or '-')}<br/>"
-            f"<b>Account Name :</b> {escape(cfg.get('bank_account_name') or '-')}<br/>"
-            f"<b>Current A/c No. :</b> {escape(cfg.get('bank_account_number') or '-')}<br/>"
-            f"<b>IFSC :</b> {escape(cfg.get('bank_ifsc') or '-')}"
-        )
-        bank_box = Table([[Paragraph(bank_html, style_body)]], colWidths=[content_width * 0.48])
-        bank_box.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), cream_tint),
-                    ("BOX", (0, 0), (-1, -1), 0.6, border_col),
-                    ("PADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
-        left_blocks.append(bank_box)
-        left_blocks.append(Spacer(1, 3 * mm))
+    # 4. Lower Split (attached cleanly beneath table: Left Payment Info, Right Sub Total/Tax/TOTAL)
+    left_info_parts = []
+    if cfg.get("show_bank_details", True) and (
+        (cfg.get("bank_account_number") or "").strip()
+        or (cfg.get("bank_name") or "").strip()
+        or (cfg.get("bank_ifsc") or "").strip()
+    ):
+        left_info_parts.append(f"<font size='{9.5 + size_delta}'><b>{'पेमेंट माहिती :' if is_mr else 'Payment Info:'}</b></font>")
+        if cfg.get("bank_account_number"):
+            left_info_parts.append(f"<b>Account #:</b> {escape(cfg['bank_account_number'])}")
+        if cfg.get("bank_account_name"):
+            left_info_parts.append(f"<b>A/C Name:</b> {escape(cfg['bank_account_name'])}")
+        if cfg.get("bank_name"):
+            left_info_parts.append(f"<b>Bank:</b> {escape(cfg['bank_name'])}")
+        if cfg.get("bank_ifsc"):
+            left_info_parts.append(f"<b>IFSC:</b> {escape(cfg['bank_ifsc'])}")
+        left_info_parts.append("")
 
     if cfg.get("show_payment_summary", True):
         settled = invoice.advance_received + invoice.paid_amount
-        pay_rows = [
-            [Paragraph("<b>Payment Summary</b>", ParagraphStyle("PS", parent=style_th, textColor=colors.white)), ""],
-            [Paragraph("Total Bill Amount", style_body), Paragraph(f"₹ {_format_inr(invoice.grand_total)}", style_body_right)],
-            [Paragraph("Advance / Paid", style_body), Paragraph(f"₹ {_format_inr(settled)}", style_body_right)],
-            [
-                Paragraph("<b>Balance Amount Due</b>", ParagraphStyle("BD", parent=style_body, textColor=colors.white)),
-                Paragraph(f"<b>₹ {_format_inr(invoice.balance_due)}</b>", ParagraphStyle("BDR", parent=style_body_right, textColor=colors.white)),
-            ],
-        ]
-        pay_tbl = Table(pay_rows, colWidths=[content_width * 0.27, content_width * 0.21])
-        pay_tbl.setStyle(
-            TableStyle(
-                [
-                    ("SPAN", (0, 0), (1, 0)),
-                    ("BACKGROUND", (0, 0), (1, 0), accent),
-                    ("BACKGROUND", (0, 3), (1, 3), accent),
-                    ("BOX", (0, 0), (-1, -1), 0.7, accent),
-                    ("INNERGRID", (0, 1), (-1, 2), 0.5, border_col),
-                    ("PADDING", (0, 0), (-1, -1), 4.5),
-                ]
-            )
+        left_info_parts.append(
+            f"<b>{'आगाऊ / जमा :' if is_mr else 'Advance / Paid:'}</b> ₹{_format_inr(settled)} &nbsp;|&nbsp; "
+            f"<b>{'बाकी रक्कम :' if is_mr else 'Balance Due:'}</b> ₹{_format_inr(invoice.balance_due)}"
         )
-        left_blocks.append(pay_tbl)
+    if cfg.get("show_payment_details", True) and invoice.payment_mode_summary:
+        left_info_parts.append(
+            f"<b>{'पेमेंट प्रकार :' if is_mr else 'Mode:'}</b> {escape(invoice.payment_mode_summary)}"
+        )
+    if cfg.get("show_amount_in_words", True):
+        mr_words = amount_to_marathi_words(invoice.grand_total or Decimal("0.00"))
+        words_txt = mr_words if is_mr else (invoice.amount_in_words or "-")
+        left_info_parts.append("")
+        left_info_parts.append(f"<b>{'रक्कम अक्षरी :' if is_mr else 'Amount in Words:'}</b> <i>{escape(words_txt)}</i>")
 
-    # Right column: GST Breakdown + Amount in Words
-    right_blocks = []
-    gst_rows = [
-        [Paragraph("Taxable Amount", style_body), Paragraph(f"₹ {_format_inr(invoice.taxable_amount)}", style_body_right)],
-        [Paragraph("CGST", style_body), Paragraph(f"₹ {_format_inr(invoice.cgst_amount)}", style_body_right)],
-        [Paragraph("SGST", style_body), Paragraph(f"₹ {_format_inr(invoice.sgst_amount)}", style_body_right)],
-        [Paragraph("IGST", style_body), Paragraph(f"₹ {_format_inr(invoice.igst_amount)}", style_body_right)],
-        [
-            Paragraph("<b>Grand Total</b>", ParagraphStyle("GT", parent=style_body, textColor=colors.white)),
-            Paragraph(f"<b>₹ {_format_inr(invoice.grand_total)}</b>", ParagraphStyle("GTR", parent=style_body_right, textColor=colors.white)),
-        ],
+    left_info_para = Paragraph("<br/>".join(left_info_parts), style_body)
+
+    summary_rows = [
+        [Paragraph(f"<b>{'करपात्र' if is_mr else 'Sub Total'}</b>", style_th_c), Paragraph(f"₹{_format_inr(invoice.taxable_amount)}", style_body_r)],
+        [Paragraph("<b>CGST</b>", style_th_c), Paragraph(f"₹{_format_inr(invoice.cgst_amount)}", style_body_r)],
+        [Paragraph("<b>SGST</b>", style_th_c), Paragraph(f"₹{_format_inr(invoice.sgst_amount)}", style_body_r)],
     ]
-    gst_tbl = Table(gst_rows, colWidths=[content_width * 0.24, content_width * 0.24])
-    gst_tbl.setStyle(
+    if invoice.igst_amount and Decimal(str(invoice.igst_amount)) > 0:
+        summary_rows.append(
+            [Paragraph("<b>IGST</b>", style_th_c), Paragraph(f"₹{_format_inr(invoice.igst_amount)}", style_body_r)]
+        )
+    if invoice.round_off_amount and Decimal(str(invoice.round_off_amount)) != 0:
+        summary_rows.append(
+            [Paragraph(f"<b>{'पूर्णांक' if is_mr else 'Round Off'}</b>", style_th_c), Paragraph(f"₹{_format_inr(invoice.round_off_amount)}", style_body_r)]
+        )
+    total_idx = len(summary_rows)
+    summary_rows.append(
+        [
+            Paragraph(f"<b>{'एकूण' if is_mr else 'TOTAL'}</b>", ParagraphStyle("GTL", parent=style_th_c, fontSize=base_fs + 0.8)),
+            Paragraph(f"<b>₹{_format_inr(invoice.grand_total)}</b>", ParagraphStyle("GTV", parent=style_body_r, fontName=font_bold, fontSize=base_fs + 0.8, textColor=_SLATE_DARK)),
+        ]
+    )
+
+    sum_tbl = Table(summary_rows, colWidths=[col_price, col_total])
+    sum_tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 4), (1, 4), accent),
-                ("BOX", (0, 0), (-1, -1), 0.7, border_col),
-                ("INNERGRID", (0, 0), (-1, 3), 0.5, border_col),
-                ("PADDING", (0, 0), (-1, -1), 4.5),
+                ("BACKGROUND", (0, 0), (0, total_idx - 1), _SLATE),
+                ("BACKGROUND", (0, total_idx), (0, total_idx), _SLATE_DARK),
+                ("GRID", (0, 0), (-1, -1), 0.7, _BORDER),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
             ]
         )
     )
-    right_blocks.append(gst_tbl)
-    right_blocks.append(Spacer(1, 3 * mm))
 
-    if cfg.get("show_amount_in_words", True):
-        words_box = Table(
-            [[Paragraph(f"<b>Amount in Words :</b><br/><i>{escape(invoice.amount_in_words or '-')}</i>", style_body)]],
-            colWidths=[content_width * 0.48],
+    right_sum_stack = [sum_tbl]
+    if invoice.invoice_type == InvoiceType.TAX_INVOICE and all(it.is_tax_inclusive for it in db_items) and db_items:
+        right_sum_stack.extend(
+            [
+                Spacer(1, 1.5 * mm),
+                Paragraph(
+                    "* सर्व किमती GST सह आहेत" if is_mr else "* Prices are inclusive of GST",
+                    ParagraphStyle("InclNote", parent=style_muted, alignment=TA_RIGHT),
+                ),
+            ]
         )
-        words_box.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), soft_bg),
-                    ("BOX", (0, 0), (-1, -1), 0.6, border_col),
-                    ("PADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
+
+    lower_tbl = Table(
+        [[left_info_para, right_sum_stack]],
+        colWidths=[col_no + col_desc + col_qty, col_price + col_total],
+    )
+    lower_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (0, 0), 10),
+                ("RIGHTPADDING", (0, 0), (0, 0), 12),
+                ("TOPPADDING", (1, 0), (1, 0), 0),
+                ("LEFTPADDING", (1, 0), (1, 0), 0),
+                ("RIGHTPADDING", (1, 0), (1, 0), 0),
+            ]
         )
-        right_blocks.append(words_box)
+    )
+    elements.append(lower_tbl)
 
-    lower_grid = Table([[left_blocks, right_blocks]], colWidths=[content_width * 0.50, content_width * 0.50])
-    lower_grid.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("PADDING", (0, 0), (-1, -1), 0)]))
-    elements.append(lower_grid)
-    elements.append(Spacer(1, 4 * mm))
-
-    # Payment Mode & Terms
-    if cfg.get("show_payment_details", True):
-        pm_text = invoice.payment_mode_summary or "Cash / UPI / Bank"
-        elements.append(Paragraph(f"<b>Payment Mode :</b> {escape(pm_text)}", style_body))
+    # 5. Optional Terms & Authorized Signatory
     if cfg.get("show_terms_and_conditions", False) and (invoice.terms_and_conditions or cfg.get("terms_and_conditions")):
         terms = invoice.terms_and_conditions or cfg.get("terms_and_conditions", "")
-        elements.append(Spacer(1, 2 * mm))
-        elements.append(Paragraph(f"<b>Terms &amp; Conditions:</b> {escape(terms)}", style_muted))
+        elements.append(Spacer(1, 4 * mm))
+        elements.append(Paragraph(f"<b>{'अटी व शर्ती:' if is_mr else 'Terms:'}</b> {escape(terms)}", style_muted))
 
-    elements.append(Spacer(1, 6 * mm))
-
-    # 6. Footer & Authorized Signature
-    footer_lines = "<br/>".join(escape(line) for line in (cfg.get("footer_text") or "").splitlines() if line.strip())
-    footer_para = Paragraph(footer_lines or "एकनाथ ॲग्रो टुरिजम, लोणंद", style_body)
-
-    sig_cells = [footer_para]
     if cfg.get("show_authorized_signature", True):
-        sig_flow = []
-        sig_flow.append(
+        elements.append(Spacer(1, 8 * mm))
+        sig_flow = [
             Paragraph(
-                f"For <b>{escape(cfg.get('business_name_en', 'EKNATH AGRO TOURISM, LONAND'))}</b>",
-                style_body_right if cfg.get("signature_position", "right") == "right" else style_body,
+                f"{escape(cfg.get('business_name_en', 'Eknath Agro Tourism'))} करिता"
+                if is_mr
+                else f"For <b>{escape(cfg.get('business_name_en', 'Eknath Agro Tourism'))}</b>",
+                style_body_r,
             )
-        )
-        sig_img = _load_image_flowable(cfg.get("signature_image_path"), 34, 14)
+        ]
+        sig_img = _load_image_flowable(cfg.get("signature_image_path"), 32, 13)
         if sig_img:
-            sig_img.hAlign = "RIGHT" if cfg.get("signature_position", "right") == "right" else "LEFT"
+            sig_img.hAlign = "RIGHT"
             sig_flow.append(Spacer(1, 1.5 * mm))
             sig_flow.append(sig_img)
         else:
-            sig_flow.append(Spacer(1, 9 * mm))
+            sig_flow.append(Spacer(1, 8 * mm))
         sig_flow.append(
             Paragraph(
                 f"<b>{escape(cfg.get('authorized_signatory_label', 'अधिकृत स्वाक्षरी / Authorised Signatory'))}</b>",
-                style_body_right if cfg.get("signature_position", "right") == "right" else style_body,
+                style_body_r,
             )
         )
-        if cfg.get("signature_position", "right") == "left":
-            footer_tbl = Table([[sig_flow, footer_para]], colWidths=[content_width * 0.50, content_width * 0.50])
-        else:
-            footer_tbl = Table([[footer_para, sig_flow]], colWidths=[content_width * 0.52, content_width * 0.48])
-    else:
-        footer_tbl = Table([[footer_para]], colWidths=[content_width])
+        sig_tbl = Table([["", sig_flow]], colWidths=[content_width * 0.52, content_width * 0.48])
+        sig_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "BOTTOM"), ("PADDING", (0, 0), (-1, -1), 0)]))
+        elements.append(sig_tbl)
 
-    footer_tbl.setStyle(
-        TableStyle(
-            [
-                ("LINEABOVE", (0, 0), (-1, 0), 0.75, border_col),
-                ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-    elements.append(footer_tbl)
+    def _on_page(canvas, d):
+        _draw_page_chrome(canvas, d, cfg, font_reg, font_bold)
 
-    doc.build(elements)
+    doc.build(elements, onFirstPage=_on_page, onLaterPages=_on_page)
     return buffer.getvalue()

@@ -26,6 +26,8 @@ from .services import (
     export_report_csv,
     export_report_pdf,
     export_report_xlsx,
+    export_gst_ca_xlsx,
+    signed_invoice_amount,
 )
 
 
@@ -52,6 +54,8 @@ def resolve_date_range(request):
     if preset == "custom":
         d_from = parse_date(request.query_params.get("date_from", "")) or today.replace(day=1)
         d_to = parse_date(request.query_params.get("date_to", "")) or today
+        if d_from > d_to:
+            raise ValidationError("date_from must be on or before date_to.")
         return d_from, d_to
 
     return today.replace(day=1), today
@@ -69,17 +73,37 @@ class DashboardSummaryView(APIView):
 
         valid_invoices = Invoice.objects.filter(deleted_at__isnull=True).exclude(
             status__in=[InvoiceStatus.DRAFT, InvoiceStatus.CANCELLED]
+        ).annotate(
+            signed_grand=signed_invoice_amount("grand_total"),
+            signed_taxable=signed_invoice_amount("taxable_amount"),
+            signed_due=signed_invoice_amount("balance_due"),
         )
         period_invoices = valid_invoices.filter(invoice_date__range=[start_date, end_date])
         today_invoices = valid_invoices.filter(invoice_date=today)
 
-        today_revenue = today_invoices.aggregate(total=Sum("grand_total"))["total"] or Decimal("0.00")
-        period_revenue = period_invoices.aggregate(total=Sum("grand_total"))["total"] or Decimal("0.00")
-        pending_payments = valid_invoices.aggregate(total=Sum("balance_due"))["total"] or Decimal("0.00")
+        today_revenue = today_invoices.aggregate(total=Sum("signed_grand"))["total"] or Decimal("0.00")
+        period_revenue = period_invoices.aggregate(total=Sum("signed_grand"))["total"] or Decimal("0.00")
+        period_taxable_revenue = period_invoices.aggregate(total=Sum("signed_taxable"))["total"] or Decimal("0.00")
+        pending_payments = valid_invoices.aggregate(total=Sum("signed_due"))["total"] or Decimal("0.00")
 
         valid_payments = Payment.objects.exclude(payment_type=PaymentType.REFUND)
         today_collections = (
             valid_payments.filter(payment_date__date=today).aggregate(total=Sum("amount"))["total"]
+            or Decimal("0.00")
+        )
+        today_cash = (
+            valid_payments.filter(payment_date__date=today, payment_method="CASH").aggregate(total=Sum("amount"))["total"]
+            or Decimal("0.00")
+        )
+        today_upi_bank = (
+            valid_payments.filter(
+                payment_date__date=today, payment_method__in=["UPI", "BANK_TRANSFER", "CARD"]
+            ).aggregate(total=Sum("amount"))["total"]
+            or Decimal("0.00")
+        )
+        today_expenses = (
+            Expense.objects.filter(deleted_at__isnull=True, expense_date=today)
+            .aggregate(total=Sum(F("amount") + F("gst_amount")))["total"]
             or Decimal("0.00")
         )
         total_advance = (
@@ -120,7 +144,7 @@ class DashboardSummaryView(APIView):
         revenue_trend = [
             {"date": str(r["invoice_date"]), "revenue": str(r["total"])}
             for r in period_invoices.values("invoice_date")
-            .annotate(total=Sum("grand_total"))
+            .annotate(total=Sum("signed_grand"))
             .order_by("invoice_date")
         ]
         expense_breakdown = [
@@ -178,12 +202,21 @@ class DashboardSummaryView(APIView):
                     "total_advance_received": str(total_advance),
                     "period_invoiced_revenue": str(period_revenue),
                     "period_expenses": str(period_expenses),
-                    "estimated_operating_surplus": str(Decimal(period_revenue) - Decimal(period_expenses)),
+                    "estimated_operating_surplus": str(Decimal(period_taxable_revenue) - Decimal(period_expenses)),
                     "total_bookings": total_bookings,
                     "upcoming_bookings": upcoming_bookings,
                     "bookings_awaiting_billing": bookings_awaiting_billing,
                     "paid_invoices": paid_invoices_count,
                     "pending_invoices": pending_invoices_count,
+                },
+                "today_summary": {
+                    "date": str(today),
+                    "invoices_count": today_invoices.count(),
+                    "invoiced_total": str(today_revenue),
+                    "cash_collected": str(today_cash),
+                    "upi_bank_collected": str(today_upi_bank),
+                    "expenses_total": str(today_expenses),
+                    "estimated_profit": str(Decimal(today_revenue) - Decimal(today_expenses)),
                 },
                 "charts": {
                     "revenue_trend": revenue_trend,
@@ -307,7 +340,10 @@ class ReportExportView(APIView):
             resp["Content-Disposition"] = f'attachment; filename="{filename}.csv"'
             return resp
         if export_format == "xlsx":
-            content = export_report_xlsx(title, headers, rows)
+            if report_type == "gst":
+                content = export_gst_ca_xlsx(data, start_date, end_date)
+            else:
+                content = export_report_xlsx(title, headers, rows)
             resp = HttpResponse(
                 content,
                 content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

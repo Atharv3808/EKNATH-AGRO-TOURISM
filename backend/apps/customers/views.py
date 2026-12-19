@@ -21,8 +21,19 @@ class CustomerViewSet(viewsets.ModelViewSet):
     permission_classes = [IsStaffOrAbove]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ["customer_type", "state_code", "is_active"]
-    search_fields = ["name", "mobile", "email", "gstin", "city"]
+    search_fields = ["name", "mobile", "alternate_mobile", "email", "gstin", "city"]
     ordering_fields = ["id", "name", "created_at"]
+
+    @action(detail=False, methods=["get"], url_path="check-duplicate")
+    def check_duplicate(self, request):
+        mobile = (request.query_params.get("mobile") or "").strip()
+        if not mobile:
+            return Response({"duplicates": []})
+        qs = self.get_queryset().filter(mobile=mobile)
+        exclude_id = request.query_params.get("exclude_id")
+        if exclude_id and exclude_id.isdigit():
+            qs = qs.exclude(pk=int(exclude_id))
+        return Response({"duplicates": CustomerSerializer(qs[:5], many=True).data})
 
     def get_queryset(self):
         return Customer.objects.filter(deleted_at__isnull=True)

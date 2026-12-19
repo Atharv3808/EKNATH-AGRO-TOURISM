@@ -21,7 +21,7 @@ SERVICES_DATA = [
         "base_price": Decimal("4500.00"),
         "weekend_price": Decimal("5500.00"),
         "sac_code": "996311",
-        "default_gst_rate": Decimal("12.00"),
+        "default_gst_rate": Decimal("5.00"),
     },
     {
         "category_code": "COTTAGE_ABOVE_7500",
@@ -43,7 +43,7 @@ SERVICES_DATA = [
         "base_price": Decimal("2200.00"),
         "weekend_price": Decimal("2600.00"),
         "sac_code": "996311",
-        "default_gst_rate": Decimal("12.00"),
+        "default_gst_rate": Decimal("5.00"),
     },
     {
         "category_code": "DAY_PICNIC",
@@ -75,7 +75,7 @@ SERVICES_DATA = [
         "unit": ServiceUnit.PLATE,
         "base_price": Decimal("650.00"),
         "weekend_price": Decimal("750.00"),
-        "sac_code": "996334",
+        "sac_code": "996337",
         "default_gst_rate": Decimal("5.00"),
     },
     {
@@ -119,7 +119,7 @@ SERVICES_DATA = [
         "unit": ServiceUnit.EVENT,
         "base_price": Decimal("18000.00"),
         "weekend_price": None,
-        "sac_code": "998596",
+        "sac_code": "998599",
         "default_gst_rate": Decimal("18.00"),
     },
     {

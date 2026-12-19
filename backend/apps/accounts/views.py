@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
@@ -18,7 +19,9 @@ from .permissions import IsAdminOrAbove, IsStaffOrAbove
 from .serializers import (
     CustomTokenObtainPairSerializer,
     LogoutSerializer,
+    PinLoginSerializer,
     RoleSerializer,
+    SetPinSerializer,
     UserManageSerializer,
     UserProfileSerializer,
 )
@@ -49,6 +52,76 @@ class LoginView(TokenObtainPairView):
                     request=request,
                 )
         return response
+
+
+class PinUsersView(APIView):
+    """Return active users who have a 4-digit PIN enabled (non-sensitive display fields only)."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        users = (
+            User.objects.select_related("role")
+            .filter(is_active=True)
+            .exclude(pin_hash="")
+            .order_by("first_name", "email")
+        )
+        return Response(
+            [
+                {
+                    "id": u.id,
+                    "display_name": u.get_full_name() or u.first_name or u.email.split("@")[0],
+                    "role_code": u.role_code,
+                    "role_name": u.role.name if u.role else ("Super Admin" if u.is_superuser else "Staff"),
+                }
+                for u in users
+            ]
+        )
+
+
+class PinLoginView(APIView):
+    """Authenticate a staff member or owner with a 4-digit PIN and issue JWT tokens."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "login"
+
+    @extend_schema(request=PinLoginSerializer)
+    def post(self, request):
+        serializer = PinLoginSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        d = serializer.validated_data
+
+        qs = User.objects.select_related("role").filter(is_active=True)
+        if d.get("user_id"):
+            user = qs.filter(id=d["user_id"]).first()
+        else:
+            user = qs.filter(email__iexact=d["email"]).first()
+
+        if not user or not user.check_pin(d["pin"]):
+            return Response(
+                {"detail": "Invalid 4-digit PIN."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        refresh = RefreshToken.for_user(user)
+        log_audit_event(
+            user=user,
+            action="LOGIN",
+            model_name="User",
+            object_id=user.id,
+            object_repr=f"{user} (PIN)",
+            request=request,
+        )
+        return Response(
+            {
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                "user": UserProfileSerializer(user).data,
+            }
+        )
 
 
 class RefreshTokenView(TokenRefreshView):
@@ -127,6 +200,30 @@ class UserViewSet(viewsets.ModelViewSet):
         if (instance.is_superuser or instance.role_code == RoleCode.SUPER_ADMIN) and not self.request.user.has_role(RoleCode.SUPER_ADMIN):
             raise PermissionDenied("Only a Super Admin can delete a Super Admin account.")
         super().perform_destroy(instance)
+
+    @extend_schema(request=SetPinSerializer)
+    @action(detail=True, methods=["post"], url_path="set-pin", permission_classes=[IsAdminOrAbove])
+    def set_pin(self, request, pk=None):
+        user = self.get_object()
+        if (user.is_superuser or user.role_code == RoleCode.SUPER_ADMIN) and not request.user.has_role(RoleCode.SUPER_ADMIN):
+            raise PermissionDenied("Only a Super Admin can change a Super Admin PIN.")
+        serializer = SetPinSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pin = serializer.validated_data["pin"]
+        if pin:
+            user.set_pin(pin)
+        else:
+            user.pin_hash = ""
+        user.save(update_fields=["pin_hash", "updated_at"])
+        log_audit_event(
+            user=request.user,
+            action="UPDATE",
+            model_name="User",
+            object_id=user.id,
+            object_repr=f"{user} (PIN {'set' if pin else 'cleared'})",
+            request=request,
+        )
+        return Response(UserManageSerializer(user).data)
 
     def perform_create(self, serializer):
         user = serializer.save()

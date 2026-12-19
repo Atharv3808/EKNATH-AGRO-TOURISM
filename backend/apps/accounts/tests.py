@@ -56,10 +56,11 @@ def test_jwt_login_refresh_me_and_logout(create_user):
     assert me_res.status_code == status.HTTP_200_OK
     assert me_res.data["email"] == user.email
 
-    # Refresh
+    # Refresh rotates and blacklists the old refresh token
     refresh_res = client.post(reverse("auth-refresh"), {"refresh": refresh}, format="json")
     assert refresh_res.status_code == status.HTTP_200_OK
     new_refresh = refresh_res.data["refresh"]
+    assert client.post(reverse("auth-refresh"), {"refresh": refresh}, format="json").status_code == status.HTTP_401_UNAUTHORIZED
 
     # Logout blacklists refresh token
     logout_res = client.post(reverse("auth-logout"), {"refresh": new_refresh}, format="json")
@@ -122,3 +123,14 @@ def test_user_management_rbac(create_user, roles):
         format="json",
     )
     assert res_ok.status_code == status.HTTP_201_CREATED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("path", [
+    "dashboard/summary/", "customers/", "bookings/", "services/", "invoices/",
+    "payments/", "expenses/", "vendors/", "reports/gst/", "business-profiles/",
+    "gst/configurations/", "auth/me/",
+])
+def test_workspace_endpoints_require_authentication(path):
+    response = APIClient().get("/api/v1/" + path)
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED

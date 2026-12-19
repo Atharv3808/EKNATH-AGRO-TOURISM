@@ -47,7 +47,7 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     assert Decimal(lookup_res.data["cgst_rate"]) == Decimal("2.50")
     assert Decimal(lookup_res.data["sgst_rate"]) == Decimal("2.50")
 
-    # 3 & 6. Quantity=2 on FOOD001 -> 1000 + 25 CGST + 25 SGST = 1050
+    # 3 & 6. Quantity=2 on FOOD001 (₹500 incl. GST) -> taxable 952.38 + 23.81 CGST + 23.81 SGST = 1000.00
     calc_res = client.post(
         reverse("gst-calculate"),
         {
@@ -65,10 +65,10 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
         format="json",
     )
     assert calc_res.status_code == status.HTTP_200_OK
-    assert Decimal(calc_res.data["lines"][0]["taxable_value"]) == Decimal("1000.00")
-    assert Decimal(calc_res.data["lines"][0]["cgst_amount"]) == Decimal("25.00")
-    assert Decimal(calc_res.data["lines"][0]["sgst_amount"]) == Decimal("25.00")
-    assert Decimal(calc_res.data["summary"]["grand_total"]) == Decimal("1050.00")
+    assert Decimal(calc_res.data["lines"][0]["taxable_value"]) == Decimal("952.38")
+    assert Decimal(calc_res.data["lines"][0]["cgst_amount"]) == Decimal("23.81")
+    assert Decimal(calc_res.data["lines"][0]["sgst_amount"]) == Decimal("23.81")
+    assert Decimal(calc_res.data["summary"]["grand_total"]) == Decimal("1000.00")
 
     # 5. Accommodation GST slab selection: <= 7500 -> 5%, > 7500 -> 18%
     cot_svc = Service.objects.get(code="COT001")
@@ -96,8 +96,10 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
         format="json",
     )
     assert igst_calc.status_code == status.HTTP_200_OK
-    assert Decimal(igst_calc.data["lines"][0]["igst_amount"]) == Decimal("1530.00")
+    assert Decimal(igst_calc.data["lines"][0]["taxable_value"]) == Decimal("7203.39")
+    assert Decimal(igst_calc.data["lines"][0]["igst_amount"]) == Decimal("1296.61")
     assert Decimal(igst_calc.data["lines"][0]["cgst_amount"]) == Decimal("0.00")
+    assert Decimal(igst_calc.data["lines"][0]["line_total"]) == Decimal("8500.00")
 
     # 4 & 8. Staff cannot override service default price; Manager can override and PriceAuditLog is created
     food_svc = Service.objects.get(code="FOOD001")
@@ -151,8 +153,10 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     )
     assert inv_res.status_code == status.HTTP_201_CREATED
     inv_id = inv_res.data["id"]
-    # FOOD001: 1200 + 5% (60) = 1260; HALL001: 35000 + 18% (6300) = 41300; Total = 42560
-    assert Decimal(inv_res.data["grand_total"]) == Decimal("42560.00")
+    # FOOD001: 1200 incl. 5% (taxable 1142.86, GST 57.14); HALL001: 35000 incl. 18% (taxable 29661.02, GST 5338.98); Total = 36200.00
+    assert Decimal(inv_res.data["grand_total"]) == Decimal("36200.00")
+    expected_total_gst = Decimal("57.14") + Decimal("5338.98")
+    assert Decimal(inv_res.data["cgst_amount"]) + Decimal(inv_res.data["sgst_amount"]) == expected_total_gst
     assert PriceAuditLog.objects.filter(invoice_id=inv_id, item_code="FOOD001").exists()
 
     # Issue invoice & record partial payment -> check balance_due
@@ -171,7 +175,7 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     )
     assert pay_res.status_code == status.HTTP_201_CREATED
     inv_after_pay = Invoice.objects.get(pk=inv_id)
-    assert inv_after_pay.balance_due == Decimal("32560.00")
+    assert inv_after_pay.balance_due == Decimal("26200.00")
 
     # 14. Unauthorized GST modification by Staff is rejected (403)
     client.force_authenticate(user=staff)
@@ -186,7 +190,7 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     food_rule.sgst_rate = Decimal("6.00")
     food_rule.save()
     inv_obj = Invoice.objects.get(pk=inv_id)
-    assert inv_obj.grand_total == Decimal("42560.00")
+    assert inv_obj.grand_total == Decimal("36200.00")
     assert inv_obj.items.get(item_code="FOOD001").gst_rate == Decimal("5.00")
 
     # 11, 12, 13. Calendar report & date-range financial/GST reports
@@ -195,14 +199,14 @@ def test_gst_automation_dynamic_pricing_calendar_reports_and_security():
     assert cal_res.status_code == status.HTTP_200_OK
     summary = cal_res.data["selected_day_summary"]
     assert summary["invoice_count"] == 1
-    assert Decimal(summary["total_sales"]) == Decimal("42560.00")
-    assert Decimal(summary["total_gst"]) == Decimal("6360.00")
-    assert Decimal(summary["pending_amount"]) == Decimal("32560.00")
+    assert Decimal(summary["total_sales"]) == Decimal("36200.00")
+    assert Decimal(summary["total_gst"]) == expected_total_gst
+    assert Decimal(summary["pending_amount"]) == Decimal("26200.00")
 
     fin_res = client.get(reverse("report-financial"), {"range": "custom", "date_from": "2026-06-01", "date_to": "2026-06-30"})
     assert fin_res.status_code == status.HTTP_200_OK
-    assert Decimal(fin_res.data["summary"]["invoiced_grand_revenue"]) == Decimal("42560.00")
+    assert Decimal(fin_res.data["summary"]["invoiced_grand_revenue"]) == Decimal("36200.00")
 
     gst_rep_res = client.get(reverse("report-gst"), {"range": "custom", "date_from": "2026-06-01", "date_to": "2026-06-30"})
     assert gst_rep_res.status_code == status.HTTP_200_OK
-    assert Decimal(gst_rep_res.data["summary"]["cgst_total"]) + Decimal(gst_rep_res.data["summary"]["sgst_total"]) == Decimal("6360.00")
+    assert Decimal(gst_rep_res.data["summary"]["cgst_total"]) + Decimal(gst_rep_res.data["summary"]["sgst_total"]) == expected_total_gst

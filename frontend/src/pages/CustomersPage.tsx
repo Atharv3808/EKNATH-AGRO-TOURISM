@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Building2, Plus, Search, UserCheck, Users } from "lucide-react";
+import { Building2, Pencil, Plus, Search, UserCheck, Users } from "lucide-react";
 import {
   apiFetch,
   type Booking,
@@ -24,6 +24,7 @@ import {
   type DataTableColumn,
 } from "../components/ui";
 import { StatusBadge } from "../components/StatusBadge";
+import { QuickAddCustomerModal } from "../components/QuickAddCustomerModal";
 
 export function CustomersPage() {
   const queryClient = useQueryClient();
@@ -31,13 +32,8 @@ export function CustomersPage() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [showForm, setShowForm] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
-  const [name, setName] = useState("");
-  const [mobile, setMobile] = useState("");
-  const [city, setCity] = useState("");
-  const [gstin, setGstin] = useState("");
-  const [customerType, setCustomerType] = useState<"INDIVIDUAL" | "BUSINESS">("INDIVIDUAL");
-  const [error, setError] = useState("");
 
   const { data, isLoading, isError, error: fetchError } = useQuery({
     placeholderData: keepPreviousData,
@@ -71,31 +67,25 @@ export function CustomersPage() {
     enabled: Boolean(selectedCustomer),
   });
 
-  const handleCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    setError("");
+  const handleToggleActive = async (c: Customer) => {
     try {
-      await apiFetch("/customers/", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          mobile,
-          city,
-          gstin,
-          customer_type: customerType,
-          state: "Maharashtra",
-          state_code: "27",
-        }),
+      const nextActive = c.is_active === false ? true : false;
+      await apiFetch<Customer>(`/customers/${c.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: nextActive }),
       });
-      setName("");
-      setMobile("");
-      setCity("");
-      setGstin("");
-      setShowForm(false);
-      toast.success("Customer profile created.");
-      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      toast.success(nextActive ? "Customer reactivated." : "Customer deactivated (historical invoices preserved).");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["customers"] }),
+        queryClient.invalidateQueries({ queryKey: ["customers-list"] }),
+        queryClient.invalidateQueries({ queryKey: ["customers-billing"] }),
+        queryClient.invalidateQueries({ queryKey: ["quick-bill-customers"] }),
+      ]);
+      if (selectedCustomer?.id === c.id) {
+        setSelectedCustomer({ ...c, is_active: nextActive });
+      }
     } catch (err) {
-      setError((err as Error).message);
+      toast.error((err as Error).message);
     }
   };
 
@@ -119,7 +109,14 @@ export function CustomersPage() {
     {
       key: "mobile",
       header: "Mobile",
-      render: (c) => <span className="text-[var(--text-primary)]">{c.mobile}</span>,
+      render: (c) => (
+        <div className="text-[var(--text-primary)]">
+          <span>{c.mobile}</span>
+          {c.alternate_mobile && (
+            <span className="block text-[11px] text-[var(--text-secondary)]">Alt: {c.alternate_mobile}</span>
+          )}
+        </div>
+      ),
     },
     {
       key: "city",
@@ -132,20 +129,49 @@ export function CustomersPage() {
       render: (c) => <StatusBadge status={c.customer_type} />,
     },
     {
+      key: "status",
+      header: "Status",
+      render: (c) => <StatusBadge status={c.is_active === false ? "INACTIVE" : "ACTIVE"} />,
+    },
+    {
       key: "action",
-      header: "Profile",
+      header: "Actions",
       align: "right",
       render: (c) => (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setSelectedCustomer(c);
-          }}
-          className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
-        >
-          View History
-        </button>
+        <div className="inline-flex items-center gap-3">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingCustomer(c);
+            }}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <Pencil className="h-3 w-3" /> Edit
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleToggleActive(c);
+            }}
+            className={`text-xs font-semibold ${
+              c.is_active === false ? "text-[var(--accent-success)]" : "text-red-600"
+            } hover:underline`}
+          >
+            {c.is_active === false ? "Activate" : "Deactivate"}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedCustomer(c);
+            }}
+            className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+          >
+            View History
+          </button>
+        </div>
       ),
     },
   ];
@@ -183,61 +209,17 @@ export function CustomersPage() {
         </div>
       )}
 
-      <Modal
-        open={showForm}
-        onClose={() => setShowForm(false)}
-        title="Add Customer"
-        subtitle="Create a new individual guest or corporate billing profile."
-        maxWidth="lg"
-      >
-        <form onSubmit={handleCreate} className="space-y-4">
-          {error && (
-            <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700">
-              {error}
-            </div>
-          )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <input
-              required
-              placeholder="Name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="ds-input"
-            />
-            <input
-              required
-              placeholder="Mobile (10 digits)"
-              value={mobile}
-              onChange={(e) => setMobile(e.target.value)}
-              className="ds-input"
-            />
-            <input
-              placeholder="City"
-              value={city}
-              onChange={(e) => setCity(e.target.value)}
-              className="ds-input"
-            />
-            <input
-              placeholder="GSTIN (optional)"
-              value={gstin}
-              onChange={(e) => setGstin(e.target.value)}
-              className="ds-input"
-            />
-            <select
-              value={customerType}
-              onChange={(e) => setCustomerType(e.target.value as "INDIVIDUAL" | "BUSINESS")}
-              className="ds-input sm:col-span-2"
-            >
-              <option value="INDIVIDUAL">Individual</option>
-              <option value="BUSINESS">Business</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2.5 pt-2">
-            <SecondaryButton onClick={() => setShowForm(false)}>Cancel</SecondaryButton>
-            <PrimaryButton type="submit">Save Customer</PrimaryButton>
-          </div>
-        </form>
-      </Modal>
+      <QuickAddCustomerModal
+        open={showForm || Boolean(editingCustomer)}
+        initialCustomer={editingCustomer}
+        onClose={() => {
+          setShowForm(false);
+          setEditingCustomer(null);
+        }}
+        onCreated={(saved) => {
+          if (selectedCustomer?.id === saved.id) setSelectedCustomer(saved);
+        }}
+      />
 
       {/* Customer Profile & History Modal */}
       <Modal
@@ -246,13 +228,26 @@ export function CustomersPage() {
         title={selectedCustomer ? selectedCustomer.name : "Customer Profile"}
         subtitle={
           selectedCustomer
-            ? `${selectedCustomer.mobile} • ${selectedCustomer.city || selectedCustomer.state}`
+            ? `${selectedCustomer.mobile}${selectedCustomer.alternate_mobile ? ` / ${selectedCustomer.alternate_mobile}` : ""} • ${selectedCustomer.city || selectedCustomer.state}`
             : undefined
         }
         maxWidth="xl"
       >
         {selectedCustomer && (
           <div className="space-y-5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 px-3 py-2">
+              <div className="space-y-0.5">
+                {selectedCustomer.address && <p><strong>Address:</strong> {selectedCustomer.address}</p>}
+                {selectedCustomer.email && <p><strong>Email:</strong> {selectedCustomer.email}</p>}
+                {selectedCustomer.gstin && <p><strong>GSTIN:</strong> <span className="font-mono">{selectedCustomer.gstin}</span></p>}
+                {!selectedCustomer.address && !selectedCustomer.email && !selectedCustomer.gstin && (
+                  <p className="text-[var(--text-secondary)]">No extra contact details saved.</p>
+                )}
+              </div>
+              <SecondaryButton size="sm" onClick={() => setEditingCustomer(selectedCustomer)}>
+                <Pencil className="h-3.5 w-3.5" /> Edit Customer
+              </SecondaryButton>
+            </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-xl bg-[var(--bg-canvas)] p-3 border border-[var(--border-subtle)]">
                 <span className="text-[var(--text-secondary)]">Bookings</span>
