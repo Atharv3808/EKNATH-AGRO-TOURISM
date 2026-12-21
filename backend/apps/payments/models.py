@@ -51,6 +51,7 @@ class Payment(models.Model):
     payment_date = models.DateTimeField(default=timezone.now, db_index=True)
     notes = models.TextField(blank=True)
     is_reconciled = models.BooleanField(default=False)
+    submission_key = models.UUIDField(null=True, editable=False)
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -73,6 +74,7 @@ class Payment(models.Model):
                 condition=~Q(transaction_id=""),
                 name="uniq_payment_method_txid",
             ),
+            models.UniqueConstraint(fields=["submission_key"], name="uniq_payment_submission_key"),
         ]
 
     def __str__(self) -> str:
